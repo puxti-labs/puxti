@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Column renames preserve `CREATE VIEW` target names, including quoted and schema-qualified names and `OR ALTER`, `MATERIALIZED`, `SECURE` and `RECURSIVE` views. A view named after the renamed column no longer gets renamed along with its SQL references.
+
 ### Added
 
 - **MCP tools and `puxti health` report whether the Knowledge Graph is stale.** Every response from the five graph tools (`search_entities`, `impact_of_change`, `consumers`, `definition_history`, `describe_entity`) now carries (except an argument error, such as an unknown `type` for `search_entities`, which is answered without reading the graph) `scanned_at`, the last completed scan (the oldest across connectors); `stale`, true when a connector's files differ from that scan; and `graph`, `"local"` (SQLite) or `"shared"` (Postgres). It compares the hash `scan --if-changed` records, so a change to fingerprinted content, such as a model edit in `target/manifest.json`, flips it, but only contents count: a graph scanned in CI or another worktree matches identical files. `stale` is null when puxti cannot compare, such as a manifest not built yet. `puxti health` prints whether the graph is up to date, and warns with a reason per connector when it is not, without failing. The `puxti-analytics` skill tells the agent to say when an answer may not reflect the user's files, and to suggest `puxti scan` only for a local graph: on a shared graph, a scan from a branch would overwrite the team's reference. Rerun `puxti mcp init --force` to pick it up. The fingerprint now leaves out per-machine values (the checkout path, a seed's `root_path`, the manifest's `user_id`, `env` and `dbt_version`), so the first `scan --if-changed` after upgrading rescans once. See [MCP](docs/mcp.md#staleness). ([#43](https://github.com/puxti-labs/puxti/issues/43))
