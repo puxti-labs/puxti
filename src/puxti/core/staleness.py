@@ -25,22 +25,35 @@ logger = logging.getLogger(__name__)
 Fingerprints = list[tuple[BaseConnector, SourceFingerprint | None]]
 
 # Config keys that say where the inputs live, not what extraction does with
-# them. Left out of the settings key so identical files in two checkouts (CI and
-# a developer, two worktrees) fingerprint the same; `scan --if-changed` still
-# tells the checkouts apart by SourceFingerprint.source. The checkout root is
-# always left out; a path inside it only when absolute, since a relative one
-# (views_dir: views) is the same in every checkout.
+# them, normalized so identical files in two checkouts (CI and a developer, two
+# worktrees) fingerprint the same; `scan --if-changed` still tells the checkouts
+# apart by SourceFingerprint.source. The checkout root is always left out. A
+# path inside the checkout is kept relative to it, so `views` and
+# `/repo/views` hash the same and two different folders still differ; an
+# absolute path outside the checkout is machine-specific and left out.
 _ROOT_CONFIG_KEYS = frozenset({"project_dir", "dags_dir"})
-_PATH_CONFIG_KEYS = frozenset({"schema_path", "views_dir", "specs_dir"})
+_PATH_CONFIG_KEYS = frozenset({"schema_path", "views_dir", "specs_dir", "manifest_path"})
 
 
 def _portable(config: dict) -> dict:
-    return {
-        k: v
-        for k, v in config.items()
-        if k not in _ROOT_CONFIG_KEYS
-        and not (k in _PATH_CONFIG_KEYS and isinstance(v, str) and Path(v).is_absolute())
-    }
+    root = config.get("project_dir")
+    portable: dict = {}
+    for key, value in config.items():
+        if key in _ROOT_CONFIG_KEYS:
+            continue
+        if key in _PATH_CONFIG_KEYS and isinstance(value, str | Path):
+            path = Path(value)
+            if path.is_absolute():
+                if root is None:
+                    continue
+                try:
+                    value = path.resolve().relative_to(Path(root).resolve()).as_posix()
+                except ValueError:
+                    continue  # outside the checkout
+            else:
+                value = path.as_posix()
+        portable[key] = value
+    return portable
 
 
 def connector_fingerprint(

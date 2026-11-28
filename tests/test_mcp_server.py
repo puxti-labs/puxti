@@ -538,10 +538,13 @@ async def test_stale_is_null_without_configured_connectors(tmp_path, monkeypatch
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("puxti.mcp_server.settings.dbt_project_dir", "")
     graph = await _search_graph()
-    with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
-        result = json.loads(await search_entities("orders"))
-    assert result["stale"] is None
-    assert result["scanned_at"] is None
+    try:
+        with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
+            result = json.loads(await search_entities("orders"))
+        assert result["stale"] is None
+        assert result["scanned_at"] is None
+    finally:
+        await graph.close()
 
 
 async def test_stale_is_null_with_a_broken_workspace_file(tmp_path, monkeypatch):
@@ -550,10 +553,13 @@ async def test_stale_is_null_with_a_broken_workspace_file(tmp_path, monkeypatch)
     (tmp_path / ".puxti.yml").write_text("version: [")
     monkeypatch.chdir(tmp_path)
     graph = await _search_graph()
-    with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
-        result = json.loads(await search_entities("orders"))
-    assert result["stale"] is None
-    assert "results" in result
+    try:
+        with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
+            result = json.loads(await search_entities("orders"))
+        assert result["stale"] is None
+        assert "results" in result
+    finally:
+        await graph.close()
 
 
 async def test_a_scan_from_another_checkout_counts_when_the_files_match(tmp_path, monkeypatch):
@@ -595,13 +601,16 @@ async def test_a_failing_staleness_check_never_fails_the_tool(tmp_path, monkeypa
 
     monkeypatch.chdir(tmp_path)
     graph = await _search_graph()
-    with (
-        patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)),
-        patch("puxti.mcp_server.load_workspace", side_effect=PermissionError(".puxti.yml")),
-    ):
-        result = json.loads(await search_entities("orders"))
-    assert result["stale"] is None
-    assert result["total_count"] >= 1
+    try:
+        with (
+            patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)),
+            patch("puxti.mcp_server.load_workspace", side_effect=PermissionError(".puxti.yml")),
+        ):
+            result = json.loads(await search_entities("orders"))
+        assert result["stale"] is None
+        assert result["total_count"] >= 1
+    finally:
+        await graph.close()
 
 
 async def test_an_unknown_type_is_answered_without_the_graph():
@@ -622,3 +631,18 @@ async def test_a_postgres_graph_is_reported_as_shared():
     with patch("puxti.mcp_server.load_workspace", side_effect=ValueError("none")):
         result = json.loads(await _respond(graph, {}))
     assert result["graph"] == "shared"
+
+
+async def test_an_empty_shared_graph_does_not_suggest_a_scan():
+    # A scan from a branch would write the branch into the team's graph.
+    from puxti.mcp_server import describe_entity
+
+    graph = _mock_graph(entity=None)
+    graph.has_entities = AsyncMock(return_value=False)
+    with (
+        patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)),
+        patch("puxti.mcp_server.graph_kind", return_value="shared"),
+    ):
+        result = json.loads(await describe_entity("model.shop.orders"))
+    assert "puxti scan" not in result["error"]
+    assert "base branch" in result["error"]

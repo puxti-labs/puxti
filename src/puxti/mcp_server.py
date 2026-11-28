@@ -37,12 +37,14 @@ mcp = MCPServer(
         "Use impact_of_change or consumers to understand blast radius before making changes. "
         "Use describe_entity to look up what a model or source means. "
         "After editing BI specs, call validate_bi_specs to check them against dbt. "
-        "Run `puxti scan` in the project first to populate the graph. "
+        "A local graph is populated by `puxti scan` in the project; a shared one by CI. "
         "Every graph tool response except an argument error carries scanned_at, stale and "
-        "graph. stale true means the "
-        "project's files differ from what the graph was scanned from: say the answer may not "
-        'reflect them. Suggest `puxti scan` only when graph is "local"; a "shared" graph '
-        "is the team's reference, refreshed by CI, and does not include local changes."
+        "graph. stale true means the graph may be out of date for this project (files "
+        "changed since the last scan, part of it never scanned, or an empty graph): say the "
+        "answer may not reflect the current files. "
+        'Suggest `puxti scan` only when graph is "local". '
+        'A "shared" graph is the team\'s reference, refreshed by CI, '
+        "and may not include the user's branch."
     ),
 )
 
@@ -105,9 +107,13 @@ async def _not_found(graph: GraphStore, entity_id: str) -> str:
     """Error for an unknown entity_id. Only an empty graph means a scan is
     missing; otherwise the ID is wrong, and search_entities finds the right one."""
     if not await graph.has_entities():
-        message = (
-            f"Entity '{entity_id}' not found: the Knowledge Graph is empty. Run `puxti scan` first."
+        # A scan from a branch would write the branch into a shared graph.
+        fix = (
+            "Populate it from the base branch, for example in CI."
+            if graph_kind(graph) == "shared"
+            else "Run `puxti scan` first."
         )
+        message = f"Entity '{entity_id}' not found: the Knowledge Graph is empty. {fix}"
     else:
         message = (
             f"Entity '{entity_id}' not found. Call search_entities with its name to find "

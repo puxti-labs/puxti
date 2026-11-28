@@ -243,3 +243,24 @@ def test_absolute_paths_inside_the_checkout_do_not_change_the_fingerprint(tmp_pa
     a = SqlViewsConnector({"project_dir": str(root), "views_dir": "views"})
     b = SqlViewsConnector({"project_dir": str(root), "views_dir": "sql"})
     assert fingerprint_all([a])[0][1].digest != fingerprint_all([b])[0][1].digest
+
+
+def test_equivalent_relative_and_absolute_paths_fingerprint_the_same(tmp_path):
+    root = tmp_path / "repo"
+    (root / "views").mkdir(parents=True)
+    (root / "views" / "v.sql").write_text("create view v as select 1 as x")
+    rel = SqlViewsConnector({"project_dir": str(root), "views_dir": "views"})
+    absolute = SqlViewsConnector({"project_dir": str(root), "views_dir": str(root / "views")})
+    assert fingerprint_all([rel])[0][1].digest == fingerprint_all([absolute])[0][1].digest
+
+
+def test_absolute_manifest_paths_in_two_checkouts_fingerprint_the_same(tmp_path):
+    ci, dev = _dbt_project(tmp_path / "ci"), _dbt_project(tmp_path / "dev")
+
+    def at(project):
+        return DbtConnector({
+            "project_dir": str(project),
+            "manifest_path": str(project / "target" / "manifest.json"),
+        })
+
+    assert fingerprint_all([at(ci)])[0][1].digest == fingerprint_all([at(dev)])[0][1].digest
