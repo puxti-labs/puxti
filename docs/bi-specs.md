@@ -172,6 +172,12 @@ Knowledge Graph.
   downstream of a changed model, seed or snapshot, or now resolves to a different node (a new
   latest version), and the charts and dashboards built on it, while every reference still works.
 
+A column the base catalog records for a model and the current catalog does not is removed, and
+the specs that read it are broken, even when the model's YAML still declares it. `puxti validate`
+sees one build only, so there it stays a warning (the catalog may be stale); `impact` has both
+catalogs as evidence. When either build has no catalog entry for the model, the YAML-declared
+column is not reported as broken.
+
 A spec that was already broken on the base is not reported; `puxti validate` covers it. Broken
 assets exit 1; affected assets and warnings exit 0.
 

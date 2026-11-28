@@ -7,8 +7,11 @@ used.
 
 - **broken**: a spec check that passes against the base and fails against the current
   build (a removed model, column or dbt metric, or a type that no longer fits), and
-  every chart and dashboard built on a broken spec. A check that already failed on the
-  base is left to `puxti validate`: impact reports what the change introduced.
+  every chart and dashboard built on a broken spec. A column the base catalog records
+  for the model and the current catalog lacks is removed, even if the model's YAML
+  still declares it (`puxti validate`, with one build, only warns there). A check that
+  already failed on the base is left to `puxti validate`: impact reports what the change
+  introduced.
 - **affected**: a dataset whose model changed (removed, SQL changed, a column removed or
   retyped, its ``depends_on`` changed) or sits downstream of one through ``depends_on``,
   and the charts and dashboards built on it, while every reference still works.
@@ -320,7 +323,7 @@ class _Impact:
         (VARCHAR to TEXT) is not new. Several errors can share a line (a flow list), so
         the line alone would hide a new one behind an old one."""
         old = {_place(e) for e in dbt_findings(self.specs, self.base) if e.severity == "error"}
-        for finding in dbt_findings(self.specs, self.current):
+        for finding in dbt_findings(self.specs, self.current, base=self.base):
             if finding.severity != "error" or _place(finding) in old:
                 continue
             self.report.findings.append(finding)
