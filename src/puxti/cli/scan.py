@@ -1,14 +1,11 @@
 """`puxti scan` — bootstrap the Knowledge Graph from the configured producers."""
 
-import hashlib
-import json
 import logging
 from typing import Optional
 
 import typer
 from rich.panel import Panel
 
-from puxti import __version__
 from puxti.cli._app import app
 from puxti.cli._shared import _load_workspace, _run, console, err_console
 from puxti.connectors.base import BaseConnector
@@ -16,8 +13,14 @@ from puxti.connectors.registry import build_configured_connectors
 from puxti.core.graph import GraphStore, KnowledgeGraph
 from puxti.core.resolution import build_reference_index
 from puxti.core.scanner import SemanticScanner
+from puxti.core.staleness import (
+    Fingerprints,
+    check_staleness,
+    connector_project,
+    fingerprint_all,
+)
 from puxti.llm import COST_UNKNOWN_HINT
-from puxti.models import EntityType, ScanRun, SourceFingerprint
+from puxti.models import EntityType, ScanRun
 from puxti.settings import settings
 
 #: Exit code for `scan --if-changed --dry-run` when a rescan is needed, so CI
@@ -89,61 +92,14 @@ def scan(
     )
 
 
-def _fingerprint(
-    connector: BaseConnector, connectors: list[BaseConnector]
-) -> SourceFingerprint | None:
-    """A connector's input fingerprint combined with its config and the puxti
-    version, since a settings change (a SQL dialect, a default schema) or an
-    upgrade can change what extraction produces from the same files. None
-    when the connector cannot produce one; errors mean "cannot tell", which
-    always rescans."""
-    try:
-        fp = connector.source_fingerprint()
-    except Exception as exc:
-        logger.warning("Cannot fingerprint %s inputs, will rescan: %s", connector.name, exc)
-        return None
-    if fp is None:
-        return None
-    # The full connector set is part of every key: cross-connector references
-    # resolve only when connectors are scanned together, so scanning Prisma and
-    # SQL views separately and then together must not look unchanged.
-    settings_key = json.dumps(
-        {
-            "config": connector.config,
-            "puxti": __version__,
-            "connectors": sorted(
-                json.dumps([c.name, c.config], sort_keys=True, default=str) for c in connectors
-            ),
-        },
-        sort_keys=True,
-        default=str,
-    )
-    digest = hashlib.sha256(f"{fp.digest}\0{settings_key}".encode()).hexdigest()
-    return SourceFingerprint(source=fp.source, digest=digest)
-
-
-async def _rescan_reasons(
-    graph: GraphStore, fingerprints: list[tuple[BaseConnector, SourceFingerprint | None]]
-) -> list[str]:
+async def _rescan_reasons(graph: GraphStore, fingerprints: Fingerprints) -> list[str]:
     """Why a rescan is needed; empty means every connector is unchanged since
     its last completed scan. An empty graph always needs a scan."""
-    if not await graph.has_entities():
-        return ["the Knowledge Graph is empty"]
-    reasons: list[str] = []
-    for connector, fp in fingerprints:
-        if fp is None:
-            reasons.append(f"{connector.name}: inputs cannot be fingerprinted")
-            continue
-        last = await graph.get_last_scan_fingerprint(connector.name, fp.source)
-        if last is None:
-            reasons.append(f"{connector.name}: never scanned from {fp.source}")
-        elif last != fp.digest:
-            reasons.append(f"{connector.name}: changed since the last scan")
-    return reasons
+    return (await check_staleness(graph, fingerprints)).reasons
 
 
 async def _report_staleness(
-    fingerprints: list[tuple[BaseConnector, SourceFingerprint | None]],
+    fingerprints: Fingerprints,
     read_only: bool,
 ) -> bool:
     """Print whether a rescan is needed and return True when it is. With
@@ -166,17 +122,9 @@ async def _report_staleness(
     return True
 
 
-def _project_name(connector: BaseConnector) -> str:
-    try:
-        return connector.get_project_name()
-    except Exception as exc:
-        logger.warning("Cannot read %s project name for its scan run: %s", connector.name, exc)
-        return ""
-
-
 async def _record_scan_runs(
     graph: GraphStore,
-    fingerprints: list[tuple[BaseConnector, SourceFingerprint | None]],
+    fingerprints: Fingerprints,
     incomplete: set[str],
 ) -> None:
     for connector, fp in fingerprints:
@@ -185,7 +133,7 @@ async def _record_scan_runs(
                 ScanRun(
                     connector=connector.name,
                     source=fp.source,
-                    project=_project_name(connector),
+                    project=connector_project(connector),
                     fingerprint=fp.digest,
                 )
             )
@@ -212,9 +160,7 @@ async def _run_scan(
     # Fingerprinted before scanning, so an edit made mid-scan reads as a change
     # on the next --if-changed run instead of being recorded as scanned.
     # A plain dry run neither checks nor records, so it skips the hashing.
-    fingerprints = (
-        [(c, _fingerprint(c, connectors)) for c in connectors] if if_changed or not dry_run else []
-    )
+    fingerprints = fingerprint_all(connectors) if if_changed or not dry_run else []
 
     rescan_needed = False
     if if_changed:
@@ -275,7 +221,7 @@ async def _run_scan(
         # scan, from this checkout and any other of the same project. A scan
         # that fails or comes back incomplete then leaves nothing to skip on.
         for connector in connectors:
-            await graph.invalidate_scan_runs(connector.name, _project_name(connector))
+            await graph.invalidate_scan_runs(connector.name, connector_project(connector))
         incomplete = await _scan_connectors(
             scanner, connectors, graph, interactive, reference_index
         )

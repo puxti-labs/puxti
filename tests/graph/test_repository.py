@@ -353,6 +353,31 @@ async def test_last_scan_fingerprint_returns_latest_run_for_source(kg: Knowledge
 
 
 @pytest.mark.asyncio
+async def test_last_scan_run_returns_the_whole_latest_run(kg: KnowledgeGraph) -> None:
+    assert await kg.get_last_scan_run("dbt", "/p/manifest.json") is None
+    await kg.record_scan_run(_run("old", at=1))
+    await kg.record_scan_run(_run("new", at=2))
+    run = await kg.get_last_scan_run("dbt", "/p/manifest.json")
+    assert run is not None
+    assert (run.connector, run.source, run.project, run.fingerprint) == (
+        "dbt", "/p/manifest.json", "alpha", "new",
+    )
+    assert run.scanned_at == datetime(2026, 1, 1, 0, 0, 2, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_last_project_scan_run_ignores_the_source(kg: KnowledgeGraph) -> None:
+    assert await kg.get_last_project_scan_run("dbt", "alpha") is None
+    await kg.record_scan_run(_run("a", source="/checkout-a/manifest.json", at=1))
+    await kg.record_scan_run(_run("b", source="/checkout-b/manifest.json", at=2))
+    await kg.record_scan_run(_run("q", project="beta", source="/q/manifest.json", at=3))
+    run = await kg.get_last_project_scan_run("dbt", "alpha")
+    assert run is not None
+    assert (run.source, run.fingerprint) == ("/checkout-b/manifest.json", "b")
+    assert await kg.get_last_project_scan_run("prisma", "alpha") is None
+
+
+@pytest.mark.asyncio
 async def test_scan_from_another_checkout_invalidates_the_first(kg: KnowledgeGraph) -> None:
     # Two checkouts of one project write the same entity IDs, so the first
     # checkout's run no longer describes the graph.

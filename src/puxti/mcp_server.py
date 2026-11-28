@@ -8,17 +8,25 @@ Graph; validate_bi_specs reads the BI spec folder and the dbt project's target/ 
   definition_history — full version history of an entity's definition
   describe_entity   — type, connector, definition, and semantic edges
   validate_bi_specs — check BI specs against each other and the dbt project
+
+The five graph tools add `scanned_at`, `stale` and `graph` to every response, comparing
+the graph with the workspace's files at call time (see puxti.core.staleness).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 from mcp.server.mcpserver import MCPServer
 
+from puxti.connectors.registry import build_configured_connectors
 from puxti.core.graph import GraphStore, KnowledgeGraph
+from puxti.core.staleness import Staleness, check_staleness, fingerprint_all, graph_kind
 from puxti.models import EntityStatus, EntityType
+from puxti.settings import settings
+from puxti.workspace import load_workspace
 
 mcp = MCPServer(
     "puxti",
@@ -29,11 +37,18 @@ mcp = MCPServer(
         "Use impact_of_change or consumers to understand blast radius before making changes. "
         "Use describe_entity to look up what a model or source means. "
         "After editing BI specs, call validate_bi_specs to check them against dbt. "
-        "Run `puxti scan` in the project first to populate the graph."
+        "Run `puxti scan` in the project first to populate the graph. "
+        "Every graph tool response except an argument error carries scanned_at, stale and "
+        "graph. stale true means the "
+        "project's files differ from what the graph was scanned from: say the answer may not "
+        'reflect them. Suggest `puxti scan` only when graph is "local"; a "shared" graph '
+        "is the team's reference, refreshed by CI, and does not include local changes."
     ),
 )
 
 SEARCH_MAX_LIMIT = 100
+
+logger = logging.getLogger(__name__)
 
 _graph: GraphStore | None = None
 _graph_lock: asyncio.Lock | None = None
@@ -56,6 +71,36 @@ async def _graph_connect() -> GraphStore:
     return _graph
 
 
+async def _staleness(graph: GraphStore) -> Staleness:
+    """Compare the graph's contents with the workspace's files now, whichever
+    checkout scanned it. Advisory: any failure (a broken or unreadable
+    .puxti.yml, a bad scan row) means "cannot tell" (stale None) and never
+    fails the tool call."""
+    try:
+        ws = load_workspace()
+        dbt_dir = (ws.dbt.project_dir if ws.dbt else None) or settings.dbt_project_dir
+        connectors = build_configured_connectors(ws, dbt_project_dir=dbt_dir)
+        # Hashing reads every input file (the whole dbt manifest), so it runs
+        # off the event loop.
+        fingerprints = await asyncio.to_thread(fingerprint_all, connectors)
+        return await check_staleness(graph, fingerprints, any_source=True)
+    except Exception as exc:
+        logger.warning("Cannot check Knowledge Graph staleness: %s", exc)
+        return Staleness(stale=None, scanned_at=None)
+
+
+async def _respond(graph: GraphStore, payload: dict) -> str:
+    """Every graph tool's response carries `scanned_at` (oldest last completed
+    scan across connectors, ISO 8601, or null), `stale` (true when the files
+    differ from that scan, null when they cannot be compared) and `graph`
+    ("local" or "shared")."""
+    status = await _staleness(graph)
+    payload["scanned_at"] = status.scanned_at.isoformat() if status.scanned_at else None
+    payload["stale"] = status.stale
+    payload["graph"] = graph_kind(graph)
+    return json.dumps(payload)
+
+
 async def _not_found(graph: GraphStore, entity_id: str) -> str:
     """Error for an unknown entity_id. Only an empty graph means a scan is
     missing; otherwise the ID is wrong, and search_entities finds the right one."""
@@ -68,7 +113,7 @@ async def _not_found(graph: GraphStore, entity_id: str) -> str:
             f"Entity '{entity_id}' not found. Call search_entities with its name to find "
             "the exact entity_id instead of guessing the ID format."
         )
-    return json.dumps({"error": message})
+    return await _respond(graph, {"error": message})
 
 
 @mcp.tool()
@@ -82,15 +127,16 @@ async def search_entities(query: str, type: str | None = None, limit: int = 20) 
 
     Returns JSON: {query, type,
     results: [{entity_id, name, type, project, status, definition}], total_count,
-    truncated} where definition is the first line of the current definition, or
-    null, and truncated is true when more entities matched than limit allowed:
-    narrow the query, pass a type, or raise limit.
+    truncated, scanned_at, stale, graph} where definition is the first line of the
+    current definition, or null, and truncated is true when more entities matched than
+    limit allowed: narrow the query, pass a type, or raise limit.
     """
     entity_type = None
     if type is not None:
         try:
             entity_type = EntityType(type.lower())
         except ValueError:
+            # An argument error, answered without touching the graph.
             valid = ", ".join(t.value for t in EntityType)
             return json.dumps({"error": f"Unknown type '{type}'. Valid types: {valid}."})
 
@@ -100,7 +146,8 @@ async def search_entities(query: str, type: str | None = None, limit: int = 20) 
     hits = await graph.search_entities(query, entity_type=entity_type, limit=limit + 1)
     truncated = len(hits) > limit
     hits = hits[:limit]
-    return json.dumps(
+    return await _respond(
+        graph,
         {
             "query": query,
             "type": entity_type.value if entity_type else None,
@@ -121,7 +168,7 @@ async def search_entities(query: str, type: str | None = None, limit: int = 20) 
             ],
             "total_count": len(hits),
             "truncated": truncated,
-        }
+        },
     )
 
 
@@ -136,7 +183,7 @@ async def impact_of_change(entity_id: str, change_type: str | None = None) -> st
     drop or type_change (both).
 
     Returns JSON: {entity_id, change_type,
-    dependents: [{entity_id, name, type, hop, relationship}], total_count}
+    dependents: [{entity_id, name, type, hop, relationship}], total_count, scanned_at, stale, graph}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -144,7 +191,8 @@ async def impact_of_change(entity_id: str, change_type: str | None = None) -> st
         return await _not_found(graph, entity_id)
 
     if entity.status == EntityStatus.PROPOSED:
-        return json.dumps(
+        return await _respond(
+            graph,
             {
                 "entity_id": entity_id,
                 "change_type": change_type,
@@ -153,7 +201,7 @@ async def impact_of_change(entity_id: str, change_type: str | None = None) -> st
                 "It has no structural dependents until it is bound to a real entity.",
                 "dependents": [],
                 "total_count": 0,
-            }
+            },
         )
 
     semantic_deps = await graph.get_semantic_dependents_with_depth(entity_id)
@@ -170,7 +218,8 @@ async def impact_of_change(entity_id: str, change_type: str | None = None) -> st
         entry["hop"] = min(entry["hop"], hop)
 
     rows = sorted(dep_map.values(), key=lambda r: (r["hop"], r["entity"].name))
-    return json.dumps(
+    return await _respond(
+        graph,
         {
             "entity_id": entity_id,
             "change_type": change_type,
@@ -185,7 +234,7 @@ async def impact_of_change(entity_id: str, change_type: str | None = None) -> st
                 for r in rows
             ],
             "total_count": len(rows),
-        }
+        },
     )
 
 
@@ -197,7 +246,8 @@ async def consumers(entity_id: str) -> str:
     lineage (1-hop structural dependents). Use this to know who reads from
     an entity before you change it.
 
-    Returns JSON: {entity_id, consumers: [{entity_id, name, type, project}], total_count}
+    Returns JSON: {entity_id, consumers: [{entity_id, name, type, project}], total_count,
+    scanned_at, stale, graph}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -205,7 +255,8 @@ async def consumers(entity_id: str) -> str:
         return await _not_found(graph, entity_id)
 
     if entity.status == EntityStatus.PROPOSED:
-        return json.dumps(
+        return await _respond(
+            graph,
             {
                 "entity_id": entity_id,
                 "proposed": True,
@@ -214,11 +265,12 @@ async def consumers(entity_id: str) -> str:
                 ),
                 "consumers": [],
                 "total_count": 0,
-            }
+            },
         )
 
     deps = await graph.get_structural_dependents(entity_id)
-    return json.dumps(
+    return await _respond(
+        graph,
         {
             "entity_id": entity_id,
             "consumers": [
@@ -226,7 +278,7 @@ async def consumers(entity_id: str) -> str:
                 for d in deps
             ],
             "total_count": len(deps),
-        }
+        },
     )
 
 
@@ -238,7 +290,8 @@ async def definition_history(entity_id: str) -> str:
     records the definition text, who wrote it (user or llm), and when.
 
     Returns JSON: {entity_id,
-    history: [{version, description, created_by, created_at}], total_versions}
+    history: [{version, description, created_by, created_at}], total_versions,
+    scanned_at, stale, graph}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -246,7 +299,8 @@ async def definition_history(entity_id: str) -> str:
         return await _not_found(graph, entity_id)
 
     history = await graph.get_definition_history(entity_id)
-    return json.dumps(
+    return await _respond(
+        graph,
         {
             "entity_id": entity_id,
             "history": [
@@ -259,7 +313,7 @@ async def definition_history(entity_id: str) -> str:
                 for d in history
             ],
             "total_versions": len(history),
-        }
+        },
     )
 
 
@@ -271,7 +325,8 @@ async def describe_entity(entity_id: str) -> str:
     definition, and all incoming/outgoing semantic edges. Use this to
     understand what an entity means and how it relates to others.
 
-    Returns JSON: {entity_id, name, type, connector, project, definition, semantic_edges}
+    Returns JSON: {entity_id, name, type, connector, project, definition, semantic_edges,
+    scanned_at, stale, graph}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -282,7 +337,8 @@ async def describe_entity(entity_id: str) -> str:
     edges = await graph.get_entity_semantic_edges(entity_id)
 
     is_bound = entity.status == EntityStatus.BOUND
-    return json.dumps(
+    return await _respond(
+        graph,
         {
             "entity_id": entity_id,
             "name": entity.name,
@@ -316,7 +372,7 @@ async def describe_entity(entity_id: str) -> str:
                 }
                 for e in edges
             ],
-        }
+        },
     )
 
 

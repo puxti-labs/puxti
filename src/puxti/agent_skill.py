@@ -36,8 +36,24 @@ You have six read-only puxti MCP tools:
 definition has changed, its semantic edges, and what depends on it — never the model's
 query. The model's SQL lives in the dbt project files in this repo; read it there. Trust
 is a comparison *you* make: the definition puxti holds versus what the SQL actually
-computes. Puxti never flags staleness for you — it hands you the current meaning to check
-the SQL against.
+computes.
+
+**Check `stale` and `graph` on every response.** Each graph tool's response carries
+`scanned_at` (when the graph was last scanned), `stale` and `graph`; only an argument
+error (such as an unknown `type`) leaves them out.
+
+- `"stale": true` means the project's files differ from what the graph was scanned from,
+  so the graph may not reflect them. Say so in your answer and name `scanned_at`.
+  - With `"graph": "local"`, suggest the user run `puxti scan` to refresh it.
+  - With `"graph": "shared"`, the graph is the team's reference, refreshed by CI from the
+    main branch. The difference is usually the user's own uncommitted or branch changes,
+    which are not in it. Say that, and do **not** suggest `puxti scan`: a scan from a
+    branch would write the branch into the shared graph.
+- `"stale": null` means puxti could not compare (for example, the dbt manifest is not
+  built). Do not suggest a scan for it.
+
+`stale` covers the graph only. A model whose SQL lags its own definition is a separate
+check that you make (step 4 below).
 
 ## When to use this skill
 
@@ -95,6 +111,9 @@ where `<trust>` is one of:
 - `current` — the model's SQL matches the latest definition; trust the number.
 - `stale: <reason>` — a newer definition exists that the model's SQL does not reflect;
   treat the number as unreliable and explain why.
+- `graph stale` — a tool returned `"stale": true`; add it to whichever trust value
+  applies, e.g. `current · graph stale since <scanned_at>` (or `· shared graph, local
+  changes not included` when `graph` is `"shared"`).
 - `proposed` — the entity is a proposed metric (`"bound": false`), defined ahead of any
   model that implements it; report it as intent, not a value.
 

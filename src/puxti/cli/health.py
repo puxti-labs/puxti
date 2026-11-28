@@ -10,7 +10,8 @@ from puxti.cli._shared import _load_workspace, _run, console
 from puxti.connectors.airflow import AirflowConnector
 from puxti.connectors.dbt import DbtConnector
 from puxti.connectors.github import GitHubConnector
-from puxti.connectors.registry import build_connector
+from puxti.connectors.registry import build_configured_connectors, build_connector
+from puxti.core.staleness import check_staleness, fingerprint_all, graph_kind
 from puxti.llm import LLMAuthError, LLMBillingError, LLMConfigError, get_backend
 from puxti.settings import settings
 from puxti.workspace import WorkspaceConfig
@@ -22,7 +23,12 @@ def health(
         None, "--dbt-project-dir", help="Path to dbt project root"
     ),
 ) -> None:
-    """Check connectivity to all configured services."""
+    """Check connectivity to all configured services, and whether the Knowledge
+    Graph still matches the configured connectors' files.
+
+    A graph that differs from the files is a warning, never a failure; gate CI
+    on it with `puxti scan --if-changed --dry-run`.
+    """
     ws = _load_workspace()
     resolved_project_dir = dbt_project_dir or (ws.dbt.project_dir if ws.dbt else None)
     _run(_run_health(dbt_project_dir=resolved_project_dir, workspace=ws), command="health")
@@ -32,6 +38,8 @@ async def _run_health(
     dbt_project_dir: str | None, workspace: WorkspaceConfig | None = None
 ) -> None:
     all_ok = True
+    project_dir = dbt_project_dir or settings.dbt_project_dir
+    graph_ready = False
 
     # Knowledge Graph
     from puxti.core.graph import DEFAULT_DB_PATH, KnowledgeGraph
@@ -43,6 +51,7 @@ async def _run_health(
         try:
             await asyncio.wait_for(graph.connect(), timeout=5.0)
             console.print("[green]✓[/green] Knowledge Graph  (postgres via DATABASE_URL)")
+            graph_ready = True
         except Exception as exc:
             console.print(f"[red]✗[/red] Knowledge Graph  (postgres): {exc}")
             all_ok = False
@@ -50,10 +59,14 @@ async def _run_health(
             await graph.close()
     elif DEFAULT_DB_PATH.exists():
         console.print(f"[green]✓[/green] Knowledge Graph  ({DEFAULT_DB_PATH})")
+        graph_ready = True
     else:
         console.print(
             "[yellow]–[/yellow] Knowledge Graph  (not initialised — run [bold]puxti scan[/bold])"
         )
+
+    if graph_ready:
+        await _report_freshness(workspace, project_dir)
 
     # LLM API — the backend's auth check consumes no credits
     backend = None
@@ -88,7 +101,6 @@ async def _run_health(
                 all_ok = False
 
     # dbt connector
-    project_dir = dbt_project_dir or settings.dbt_project_dir
     if project_dir:
         try:
             ok = await DbtConnector(config={"project_dir": project_dir}).health_check()
@@ -177,3 +189,48 @@ async def _run_health(
 
     if not all_ok:
         raise typer.Exit(1)
+
+
+async def _report_freshness(workspace: WorkspaceConfig | None, project_dir: str | None) -> None:
+    """Whether the graph's contents still match the configured connectors'
+    files, whichever checkout scanned it. A warning only: a stale graph still
+    works, and CI gates on staleness with `puxti scan --if-changed --dry-run`.
+    Reads the graph without writing to it."""
+    from puxti.core.graph import KnowledgeGraph
+
+    connectors = build_configured_connectors(
+        workspace or WorkspaceConfig(), dbt_project_dir=project_dir
+    )
+    if not connectors:
+        return
+    graph = KnowledgeGraph()
+    try:
+        await asyncio.wait_for(graph.connect(read_only=True), timeout=5.0)
+        status = await check_staleness(graph, fingerprint_all(connectors), any_source=True)
+        kind = graph_kind(graph)
+    except Exception as exc:
+        console.print(f"[yellow]–[/yellow] Knowledge Graph freshness: cannot check ({exc})")
+        return
+    finally:
+        await graph.close()
+    if status.stale is None:
+        console.print("[yellow]–[/yellow] Knowledge Graph freshness: cannot compare")
+    elif status.stale and kind == "shared":
+        # The team's reference: a branch that differs is expected, and a scan
+        # from here would write the branch into it.
+        console.print(
+            "[yellow]–[/yellow] Knowledge Graph (shared) differs from these files: "
+            "local changes are not in it"
+        )
+    elif status.stale:
+        console.print(
+            "[yellow]–[/yellow] Knowledge Graph stale: run [bold]puxti scan[/bold] to refresh it"
+        )
+    if status.stale is not False:
+        for reason in status.reasons:
+            console.print(f"    • {reason}", markup=False)
+    elif status.scanned_at is not None:
+        console.print(
+            "[green]✓[/green] Knowledge Graph up to date  "
+            f"(scanned {status.scanned_at:%Y-%m-%d %H:%M} UTC)"
+        )

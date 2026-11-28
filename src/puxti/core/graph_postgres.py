@@ -85,7 +85,7 @@ class PostgresKnowledgeGraph:
     async def connect(self, read_only: bool = False) -> None:
         """Open the graph. `read_only=True` skips the schema and migrations
         and makes the session read-only, so a role without write access can
-        run it; has_entities / get_last_scan_fingerprint treat a missing table
+        run it; has_entities / get_last_scan_run treat a missing table
         as empty."""
         try:
             import asyncpg
@@ -758,17 +758,35 @@ class PostgresKnowledgeGraph:
             "DELETE FROM scan_runs WHERE connector = $1 AND project = $2", connector, project
         )
 
-    @_serialized
     async def get_last_scan_fingerprint(self, connector: str, source: str) -> str | None:
+        # Not @_serialized itself: get_last_scan_run takes the lock.
+        run = await self.get_last_scan_run(connector, source)
+        return run.fingerprint if run else None
+
+    @_serialized
+    async def get_last_scan_run(self, connector: str, source: str) -> ScanRun | None:
         if "scan_runs" in self._missing_tables:
             return None
         row = await self._conn.fetchrow(
-            "SELECT fingerprint FROM scan_runs WHERE connector = $1 AND source = $2 "
-            "ORDER BY scanned_at DESC LIMIT 1",
+            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            "WHERE connector = $1 AND source = $2 ORDER BY scanned_at DESC LIMIT 1",
             connector,
             source,
         )
-        return row["fingerprint"] if row else None
+        return ScanRun(**dict(row)) if row else None
+
+    @_serialized
+    async def get_last_project_scan_run(self, connector: str, project: str) -> ScanRun | None:
+        # See SqliteKnowledgeGraph.get_last_project_scan_run.
+        if "scan_runs" in self._missing_tables:
+            return None
+        row = await self._conn.fetchrow(
+            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            "WHERE connector = $1 AND project = $2 ORDER BY scanned_at DESC LIMIT 1",
+            connector,
+            project,
+        )
+        return ScanRun(**dict(row)) if row else None
 
     @_serialized
     async def purge_project(self, project: str) -> int:

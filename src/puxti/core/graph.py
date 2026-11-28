@@ -320,6 +320,8 @@ class GraphStore(Protocol):
     async def record_scan_run(self, run: ScanRun) -> None: ...
     async def invalidate_scan_runs(self, connector: str, project: str) -> None: ...
     async def get_last_scan_fingerprint(self, connector: str, source: str) -> str | None: ...
+    async def get_last_scan_run(self, connector: str, source: str) -> ScanRun | None: ...
+    async def get_last_project_scan_run(self, connector: str, project: str) -> ScanRun | None: ...
 
     async def get_projects(self) -> list[str]: ...
     async def purge_project(self, project: str) -> int: ...
@@ -412,7 +414,7 @@ class SqliteKnowledgeGraph:
     async def connect(self, read_only: bool = False) -> None:
         """Open the graph. `read_only=True` never creates the file, the schema
         or a migration: a missing file opens as an empty in-memory database,
-        and has_entities / get_last_scan_fingerprint treat a missing table as
+        and has_entities / get_last_scan_run treat a missing table as
         empty. For checks that must write nothing (`scan --if-changed --dry-run`)."""
         if read_only:
             if str(self._db_path) != ":memory:" and self._db_path.exists():
@@ -1074,15 +1076,32 @@ class SqliteKnowledgeGraph:
         await self._db.commit()
 
     async def get_last_scan_fingerprint(self, connector: str, source: str) -> str | None:
+        run = await self.get_last_scan_run(connector, source)
+        return run.fingerprint if run else None
+
+    async def get_last_scan_run(self, connector: str, source: str) -> ScanRun | None:
         if "scan_runs" in self._missing_tables:
             return None
         async with self._db.execute(
-            "SELECT fingerprint FROM scan_runs WHERE connector=? AND source=? "
-            "ORDER BY scanned_at DESC LIMIT 1",
+            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            "WHERE connector=? AND source=? ORDER BY scanned_at DESC LIMIT 1",
             (connector, source),
         ) as cur:
             row = await cur.fetchone()
-        return row["fingerprint"] if row else None
+        return ScanRun(**dict(row)) if row else None
+
+    async def get_last_project_scan_run(self, connector: str, project: str) -> ScanRun | None:
+        """The latest run of `connector` for `project`, from whichever checkout
+        scanned it. For staleness, which compares contents, not paths."""
+        if "scan_runs" in self._missing_tables:
+            return None
+        async with self._db.execute(
+            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            "WHERE connector=? AND project=? ORDER BY scanned_at DESC LIMIT 1",
+            (connector, project),
+        ) as cur:
+            row = await cur.fetchone()
+        return ScanRun(**dict(row)) if row else None
 
     # ── Project management ────────────────────────────────────────────────────
 

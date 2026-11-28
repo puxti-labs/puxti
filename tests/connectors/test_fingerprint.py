@@ -39,7 +39,7 @@ MANIFEST = {
 
 
 def _dbt_project(tmp_path: Path, manifest: dict = MANIFEST, sql: str = "select 1") -> Path:
-    (tmp_path / "target").mkdir(exist_ok=True)
+    (tmp_path / "target").mkdir(parents=True, exist_ok=True)
     (tmp_path / "target" / "manifest.json").write_text(json.dumps(manifest))
     (tmp_path / "models").mkdir(exist_ok=True)
     (tmp_path / "models" / "orders.sql").write_text(sql)
@@ -53,6 +53,35 @@ def _dbt_digest(project: Path) -> str:
 
 
 # ── dbt ───────────────────────────────────────────────────────────────────────
+
+def test_dbt_fingerprint_ignores_the_checkout_location(tmp_path):
+    # A seed's root_path is the checkout's absolute path: CI and a developer's
+    # identical checkout must hash the same.
+    def with_seed(root: str) -> dict:
+        m = copy.deepcopy(MANIFEST)
+        m["nodes"]["seed.shop.raw"] = {"resource_type": "seed", "name": "raw", "root_path": root}
+        return m
+
+    ci = _dbt_project(tmp_path / "ci", with_seed("/home/runner/work/shop"))
+    dev = _dbt_project(tmp_path / "dev", with_seed("/Users/dev/shop"))
+    assert _dbt_digest(ci) == _dbt_digest(dev)
+
+
+def test_dbt_fingerprint_ignores_per_machine_metadata(tmp_path):
+    # A fresh CI runner gets a new anonymous user_id; env and the dbt release
+    # differ between machines too. None of it is project content.
+    def on_machine(user_id: str, env: dict, version: str) -> dict:
+        m = copy.deepcopy(MANIFEST)
+        m["metadata"].update({
+            "user_id": user_id, "send_anonymous_usage_stats": bool(env),
+            "env": env, "dbt_version": version,
+        })
+        return m
+
+    ci = _dbt_project(tmp_path / "ci", on_machine("aaaa", {"CI": "1"}, "1.11.7"))
+    dev = _dbt_project(tmp_path / "dev", on_machine("bbbb", {}, "1.11.8"))
+    assert _dbt_digest(ci) == _dbt_digest(dev)
+
 
 def test_dbt_fingerprint_source_is_resolved_manifest_path(tmp_path):
     project = _dbt_project(tmp_path)

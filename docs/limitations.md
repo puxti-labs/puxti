@@ -2,7 +2,13 @@
 
 ## Re-scanning after dbt project changes
 
-`puxti scan` is safe to re-run at any time — it upserts entities and definitions, so new models and columns will be added and existing ones updated. However, there is no prompt or workflow that reminds you to re-scan when your dbt project changes. Run `puxti scan` again whenever you add models, rename columns in your dbt layer, or change descriptions in yml files.
+`puxti scan` is safe to re-run at any time — it upserts entities and definitions, so new models and columns will be added and existing ones updated. Nothing re-scans for you, but the MCP tools (`stale`) and `puxti health` say when the graph no longer matches your files, and `puxti scan --if-changed` re-scans only then. Run it again whenever you add models, rename columns in your dbt layer, or change descriptions in yml files.
+
+## Staleness with several repositories in one graph
+
+Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, and BI specs always record `bi`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
+
+A difference in puxti version or connector settings between the scan and the checkout also reads as stale, with the same reason as a file change: a scan run does not yet record them apart ([#108](https://github.com/puxti-labs/puxti/issues/108)).
 
 ## Column renames and Jinja
 

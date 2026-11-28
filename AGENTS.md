@@ -19,7 +19,8 @@ reviewable GitHub PRs. Commands are registered in `src/puxti/cli/__init__.py`
   connectors; `capture.py` and `redefine.py` propagate changes; `corrector.py`
   fixes inferred definitions; `graph.py` is the high-level graph interface;
   `resolution.py` resolves cross-connector table, column and metric references
-  at scan time. `bi_validate.py` checks BI specs against the dbt project's
+  at scan time; `staleness.py` compares the graph's scan runs with the
+  connectors' files now, for `scan --if-changed`, `health` and the MCP tools. `bi_validate.py` checks BI specs against the dbt project's
   `target/` files for `puxti validate`, offline; `bi_impact.py` compares two
   dbt builds for `puxti impact --state`; both read the `target/` files through
   `dbt_artifacts.py`.
