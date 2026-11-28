@@ -60,6 +60,12 @@ Then connect a coding agent so it can query the graph: in Claude Code run `claud
 
 ---
 
+## BI assets as code (draft)
+
+Keep BI datasets, charts and dashboards as short YAML specs next to your dbt project. `puxti validate` checks them against the dbt project, and `puxti impact --state` compares a pull request's dbt build with production's and fails CI on the specs it breaks. Both run offline, with no LLM key and no Knowledge Graph. `puxti scan` also reads the specs into the graph, so `puxti impact` on a model lists the dashboards above it. Deploying specs to Superset comes next. See [BI specs](https://github.com/puxti-labs/puxti/blob/main/docs/bi-specs.md).
+
+---
+
 ## Commands
 
 | Command | What it does |
@@ -85,6 +91,7 @@ Then connect a coding agent so it can query the graph: in Claude Code run `claud
 - [Configuration](https://github.com/puxti-labs/puxti/blob/main/docs/configuration.md): environment variables, LLM providers, Postgres storage, `.puxti.yml` workspaces
 - [Commands](https://github.com/puxti-labs/puxti/blob/main/docs/commands.md): every command with examples and options
 - [Metrics](https://github.com/puxti-labs/puxti/blob/main/docs/metrics.md): MetricFlow import, `define` and `bind`
+- [BI specs](https://github.com/puxti-labs/puxti/blob/main/docs/bi-specs.md): datasets, charts and dashboards as YAML, `validate` and `impact --state` in CI
 - [MCP](https://github.com/puxti-labs/puxti/blob/main/docs/mcp.md): Claude Code and Cursor setup, the tools, the agent skill
 - [Known limitations](https://github.com/puxti-labs/puxti/blob/main/docs/limitations.md)
 - [Architecture](https://github.com/puxti-labs/puxti/blob/main/docs/architecture.md): how puxti works inside

@@ -55,8 +55,8 @@ needs.
 ## 2. System overview
 
 Puxti is a Python CLI with an MCP server. It reads from a dbt project and,
-optionally, Airflow DAGs, a Prisma schema and plain SQL view files, populates a
-knowledge graph, and generates GitHub PRs in response to declared changes.
+optionally, Airflow DAGs, a Prisma schema, plain SQL view files and BI specs,
+populates a knowledge graph, and generates GitHub PRs in response to declared changes.
 There is no backend, no hosted service, no account.
 
 ```
@@ -99,7 +99,7 @@ knowledge graph.
 The knowledge graph is the persistent state of Puxti. It stores:
 
 - **Entities** — dbt models, sources, columns and metrics, Airflow DAGs and
-  tasks, Prisma tables, SQL views
+  tasks, Prisma tables, SQL views, BI datasets, charts and dashboards
 - **Definitions** — semantic descriptions of each entity, versioned over time
 - **Structural lineage** — directed graph of code-level dependencies
 - **Semantic edges** — conceptual relationships between entities (derived_from,
@@ -422,11 +422,12 @@ The full interface, with optional hooks such as `get_model_sql_map`, is in
 | `airflow` | yes — parses DAG files | yes — produces docstring annotations |
 | `prisma` | yes — parses schema.prisma (no Node toolchain) | yes — schema.prisma rename diffs (migration still required, PRs say so) |
 | `sql_views` | yes — parses CREATE VIEW .sql files via sqlglot | yes — produces SQL rename diffs |
+| `bi` | yes — parses BI spec YAML (datasets, charts, dashboards) via `puxti-bi-core` | no — affected specs are listed for review by hand |
 | `github` | yes — repo metadata | yes — opens PRs |
 
-Additional connectors (Dagster, Looker, Superset, Mode, BI tools generally)
-are not part of the OSS package today. Contributions welcome — see
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+Connectors that read a live BI tool or another orchestrator (Superset,
+Looker, Mode, Dagster) are not part of the OSS package today. Contributions
+welcome — see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ### 6.3 Configuration
 
@@ -479,6 +480,37 @@ view names — schema-qualified and bare) and rewrites the placeholders it can
 match. Ambiguous names (two owners) are never resolved, and unmatched
 placeholders are kept and reported — a visible dangling edge beats a silently
 wrong one.
+
+### 6.5 BI specs and `puxti-bi-core`
+
+BI datasets, charts and dashboards can live in git as YAML specs (see
+[BI specs](bi-specs.md)). The work is split across two packages, released
+together from this repository as uv workspace members:
+
+| Package | Owns | Depends on |
+|---|---|---|
+| `puxti` | The `bi` connector, `puxti validate`, `puxti impact --state`, the MCP `validate_bi_specs` tool | `puxti-bi-core` |
+| `puxti-bi-core` (`packages/puxti-bi-core`) | The spec schema (`puxti/v1alpha1`, published as JSON Schema), the folder loader with file and line errors, checks between specs | No Puxti package |
+
+Dependencies run one way: `puxti-bi-core` knows nothing about dbt or the
+Knowledge Graph, and puxti resolves the dbt names a spec refers to. The plan
+and apply loop for deploying specs will also live in `puxti-bi-core`, and
+compiling for each BI tool in a library of its own (`puxti-bi-superset`
+first). Neither exists yet.
+
+Specs reach puxti in two ways:
+
+- **Through the Knowledge Graph.** `connectors/bi_specs.py` turns each spec
+  into an entity (`dataset.bi.<name>` and so on) with edges to the dbt models,
+  columns and metrics it reads, emitted as `sqlref.` placeholders and resolved
+  as in 6.4. `puxti impact` and `capture` then reach BI assets like any other
+  dependent. The connector never writes specs.
+- **Offline, from dbt artifacts.** `core/bi_validate.py` checks specs against
+  `target/manifest.json` and `target/catalog.json`, and `core/bi_impact.py`
+  compares two such builds (`--state` and the current `target/`). Both read the
+  artifacts through `core/dbt_artifacts.py`, run no dbt command and no LLM
+  call, and need no graph, so they fit a CI job with only the repository
+  checked out.
 
 ---
 
