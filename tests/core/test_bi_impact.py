@@ -422,3 +422,90 @@ def test_a_large_seed_with_a_path_checksum_is_not_a_silent_pass(tmp_path: Path) 
     (change,) = report.changed_models
     assert change.unique_id == "seed.shop.country_codes"
     assert "data edits could not be ruled out" in change.changes[0]
+
+
+DECLARED = {"amount": {"data_type": "number"}, "order_date": {"data_type": "date"}}
+
+
+def test_column_dropped_from_catalog_but_still_in_yaml_breaks(tmp_path: Path) -> None:
+    """Issue #104: the SQL drops a column the YAML still declares. Both catalogs have the
+    model, so the catalog diff is evidence enough: broken, not affected."""
+    base_nodes = _with("model.shop.orders", columns=DECLARED)
+    nodes = _with("model.shop.orders", columns=DECLARED, checksum={"checksum": "b"})
+    catalog = copy.deepcopy(CATALOG)
+    del catalog["model.shop.orders"]["columns"]["AMOUNT"]
+    report = _run(tmp_path, nodes=nodes, base_nodes=base_nodes, catalog=catalog)
+    assert not report.ok
+    assert _assets(report) == [
+        ("dataset", "orders", "broken"),
+        ("chart", "revenue_by_month", "broken"),
+        ("dashboard", "sales", "broken"),
+    ]
+    (error,) = [f for f in report.findings if f.severity == "error"]
+    assert (error.path.name, error.line) == ("orders.yml", 6)
+    assert error.message.startswith("column 'amount' is not in dbt model 'orders'")
+    assert "YAML still declares it" in error.message
+
+
+def test_column_in_yaml_without_a_current_catalog_is_not_broken(tmp_path: Path) -> None:
+    """No current catalog: the YAML is all there is, as before."""
+    nodes = _with("model.shop.orders", columns=DECLARED)
+    report = _run(tmp_path, nodes=nodes, base_nodes=nodes, catalog=None)
+    assert report.ok and report.broken == 0
+
+
+def test_column_in_yaml_with_no_base_catalog_entry_is_not_broken(tmp_path: Path) -> None:
+    """The base catalog lacks the model, so a drop cannot be shown: no new break."""
+    nodes = _with("model.shop.orders", columns=DECLARED)
+    catalog = copy.deepcopy(CATALOG)
+    del catalog["model.shop.orders"]["columns"]["AMOUNT"]
+    base_catalog = {"model.shop.stg_orders": CATALOG["model.shop.stg_orders"]}
+    report = _run(
+        tmp_path, nodes=nodes, base_nodes=nodes, catalog=catalog, base_catalog=base_catalog
+    )
+    assert report.broken == 0
+
+
+def test_column_in_yaml_and_in_both_catalogs_is_not_broken(tmp_path: Path) -> None:
+    nodes = _with("model.shop.orders", columns=DECLARED, checksum={"checksum": "b"})
+    report = _run(tmp_path, nodes=nodes, base_nodes=_with("model.shop.orders", columns=DECLARED))
+    assert report.ok and report.broken == 0
+    assert _assets(report)[0] == ("dataset", "orders", "affected")
+
+
+def test_new_latest_version_that_drops_a_declared_column_breaks(tmp_path: Path) -> None:
+    """The dataset follows orders to v2, whose catalog lacks a column v1 had."""
+    v1 = {**ORDERS, "version": 1, "latest_version": 1, "columns": DECLARED}
+    base_nodes = {"model.shop.orders.v1": v1, "model.shop.stg_orders": STG}
+    nodes = {
+        "model.shop.orders.v1": {**v1, "latest_version": 2},
+        "model.shop.orders.v2": {**v1, "version": 2, "latest_version": 2},
+        "model.shop.stg_orders": STG,
+    }
+    base_catalog = {
+        "model.shop.orders.v1": CATALOG["model.shop.orders"],
+        "model.shop.stg_orders": CATALOG["model.shop.stg_orders"],
+    }
+    catalog = copy.deepcopy(base_catalog)
+    catalog["model.shop.orders.v2"] = {"columns": {"ORDER_DATE": {"type": "DATE"}}}
+    report = _run(
+        tmp_path, nodes=nodes, base_nodes=base_nodes, catalog=catalog, base_catalog=base_catalog
+    )
+    assert not report.ok
+    assert _assets(report)[0] == ("dataset", "orders", "broken")
+    (error,) = [f for f in report.findings if f.severity == "error"]
+    assert "YAML still declares it" in error.message
+
+
+def test_column_in_yaml_for_a_model_missing_from_the_base_is_not_broken(tmp_path: Path) -> None:
+    """A model the base build lacks cannot show a drop, so nothing is broken."""
+    nodes = _with("model.shop.orders", columns=DECLARED)
+    catalog = copy.deepcopy(CATALOG)
+    del catalog["model.shop.orders"]["columns"]["AMOUNT"]
+    base_nodes = {"model.shop.stg_orders": STG}
+    base_catalog = {"model.shop.stg_orders": CATALOG["model.shop.stg_orders"]}
+    report = _run(
+        tmp_path, nodes=nodes, base_nodes=base_nodes, catalog=catalog, base_catalog=base_catalog
+    )
+    assert report.broken == 0
+    assert not [f for f in report.findings if f.severity == "error"]
