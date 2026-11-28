@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-11-28
+
 ### Added
 
 - **`puxti impact --state` lists the BI specs a dbt change breaks, before it merges.** It compares a base build (`--state DIR`, holding the production run's `manifest.json` and, ideally, `catalog.json`) with the current `target/`, and reports each dataset, chart and dashboard as **broken** (a `puxti validate` check that passes against the base and fails now: a removed model, column or dbt metric, or a type that no longer fits) or **affected** (its model changed, sits downstream of a changed model, seed or snapshot through `depends_on` in both manifests, or now resolves to a new latest version). Offline: puxti runs no dbt command, LLM call or Knowledge Graph query. Broken assets exit 1 for CI; affected assets and warnings exit 0. When a changed model's columns cannot be compared on both sides, the dataset gets a warning instead of a silent pass. The PR's `catalog.json` must come from built models; the docs show the CI recipe. `--json` prints the changed models, assets with reasons, and findings. `puxti impact ENTITY` is unchanged. See [BI specs](docs/bi-specs.md#impact-of-a-dbt-change-in-ci). ([#28](https://github.com/puxti-labs/puxti/issues/28))
