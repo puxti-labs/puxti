@@ -9,8 +9,8 @@ used.
   build (a removed model, column or dbt metric, or a type that no longer fits), and
   every chart and dashboard built on a broken spec. A check that already failed on the
   base is left to `puxti validate`: impact reports what the change introduced.
-- **affected**: a dataset whose model changed (removed, SQL changed, a column removed or
-  retyped, its ``depends_on`` changed) or sits downstream of one through ``depends_on``,
+- **affected**: a dataset whose model changed (removed, added, SQL changed, a column removed
+  or retyped, its ``depends_on`` changed) or sits downstream of one through ``depends_on``,
   and the charts and dashboards built on it, while every reference still works.
 
 What cannot be compared is a warning, never a silent pass.
@@ -159,8 +159,13 @@ def impact_against_state(
 
 
 def _model_changes(base: DbtFacts, current: DbtFacts) -> dict[str, list[str]]:
-    """What changed in each base model, seed or snapshot."""
-    changes: dict[str, list[str]] = {}
+    """What changed in each model, seed or snapshot: removed, added, or edited."""
+    changes: dict[str, list[str]] = {
+        # New in the current build (added, or the new name of a rename): prod has never
+        # served it, so whatever reads it is affected.
+        uid: ["added"]
+        for uid in current.by_id.keys() - base.by_id.keys()
+    }
     for uid, before in sorted(base.by_id.items()):
         after = current.by_id.get(uid)
         if after is None:
@@ -197,7 +202,7 @@ def _model_changes(base: DbtFacts, current: DbtFacts) -> dict[str, list[str]]:
                     found.append(f"column '{col}' type {old} → {new}")
         if found:
             changes[uid] = found
-    return changes
+    return dict(sorted(changes.items()))
 
 
 _ColumnSide = tuple[set[str], dict[str, str | None]]
@@ -274,7 +279,12 @@ class _Impact:
                     f"of {before.unique_id}"
                 )
             model = now or before
-            if model is not None and model.unique_id in self.upstream:
+            # A node new in this build has "added" as its only reason, which the
+            # resolve line above already says.
+            restates_resolve = (
+                bool(reasons) and now is not None and now.unique_id not in self.base.by_id
+            )
+            if model is not None and model.unique_id in self.upstream and not restates_resolve:
                 reasons.append(self.upstream[model.unique_id])
             for reason in reasons:
                 self._mark("dataset", dataset.name, "affected", reason)

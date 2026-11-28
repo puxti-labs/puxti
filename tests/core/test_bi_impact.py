@@ -310,6 +310,64 @@ def test_a_dataset_that_moves_to_a_new_latest_version_is_affected(tmp_path: Path
     assert report.assets[0].reasons == [
         "dbt model 'orders' now resolves to model.shop.orders.v2 instead of model.shop.orders.v1"
     ]
+    assert {"unique_id": "model.shop.orders.v2", "changes": ["added"]} in [
+        c.model_dump() for c in report.changed_models
+    ]
+
+
+def test_a_seed_new_in_this_build_affects_the_models_that_read_it(tmp_path: Path) -> None:
+    seed = {
+        "resource_type": "seed",
+        "name": "country_codes",
+        "package_name": "shop",
+        "checksum": {"name": "sha256", "checksum": "c"},
+    }
+    stg = {**STG, "depends_on": {"nodes": ["seed.shop.country_codes"]}}
+    nodes = {**NODES, "model.shop.stg_orders": stg, "seed.shop.country_codes": seed}
+    report = _run(tmp_path, nodes=nodes)
+    assert report.ok
+    assert _assets(report)[0] == ("dataset", "orders", "affected")
+    assert report.assets[0].reasons == ["upstream dbt model model.shop.stg_orders changed"]
+    assert [c.model_dump() for c in report.changed_models] == [
+        {
+            "unique_id": "model.shop.stg_orders",
+            "changes": ["now depends on seed.shop.country_codes"],
+        },
+        {"unique_id": "seed.shop.country_codes", "changes": ["added"]},
+    ]
+
+
+def test_a_dataset_on_a_model_new_in_this_build_is_affected(tmp_path: Path) -> None:
+    """The PR adds orders and a dataset that reads it: prod has never served it (#105)."""
+    report = _run(tmp_path, base_nodes={"model.shop.stg_orders": STG})
+    assert report.ok
+    assert _assets(report) == [
+        ("dataset", "orders", "affected"),
+        ("chart", "revenue_by_month", "affected"),
+        ("dashboard", "sales", "affected"),
+    ]
+    assert report.assets[0].reasons == ["dbt model model.shop.orders: added"]
+    assert [c.model_dump() for c in report.changed_models] == [
+        {"unique_id": "model.shop.orders", "changes": ["added"]}
+    ]
+
+
+def test_a_dataset_repointed_at_a_renamed_model_is_affected(tmp_path: Path) -> None:
+    """The PR renames fct_orders to orders and repoints the dataset at the new name."""
+    old = {**ORDERS, "name": "fct_orders"}
+    base_nodes = {"model.shop.fct_orders": old, "model.shop.stg_orders": STG}
+    base_catalog = {
+        "model.shop.fct_orders": CATALOG["model.shop.orders"],
+        "model.shop.stg_orders": CATALOG["model.shop.stg_orders"],
+    }
+    report = _run(tmp_path, base_nodes=base_nodes, base_catalog=base_catalog)
+    assert report.ok
+    assert _assets(report)[0] == ("dataset", "orders", "affected")
+    assert report.assets[0].reasons == ["dbt model model.shop.orders: added"]
+    assert [c.model_dump() for c in report.changed_models] == [
+        {"unique_id": "model.shop.fct_orders", "changes": ["removed"]},
+        {"unique_id": "model.shop.orders", "changes": ["added"]},
+    ]
 
 
 def test_changed_seed_reaches_the_models_downstream(tmp_path: Path) -> None:

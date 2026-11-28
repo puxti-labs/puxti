@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`puxti impact --state` skipped datasets on a model that is new in the current build.** A pull request that added a model and a dataset reading it, or renamed a model and repointed the dataset at the new name, left the dataset, its charts and its dashboards out of the report, and the run passed silently. A model, seed or snapshot that exists only in the current build is now listed as `added` among the changed models, and the assets that read it, or sit downstream of it, are affected. ([#105](https://github.com/puxti-labs/puxti/issues/105))
+
 ## [0.22.0] — 2026-11-28
 
 ### Added
