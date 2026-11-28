@@ -4,12 +4,17 @@ Datasets, charts and dashboards as short YAML files in git, one asset per file. 
 defined by the `puxti-bi-core` package in this repository and published as a
 [JSON Schema](../packages/puxti-bi-core/src/puxti_bi_core/schemas/v1alpha1.json).
 
-**Status:** the schema is `v1alpha1` and may still change in breaking ways. `puxti scan` reads specs
-into the Knowledge Graph, so `puxti impact` shows the charts and dashboards a dbt change reaches
-(see [In the Knowledge Graph](#in-the-knowledge-graph)), and `puxti validate` checks specs in CI
-(see [Validate in CI](#validate-in-ci)), and `puxti impact --state` lists the specs a dbt change
-breaks before it merges (see [Impact of a dbt change in CI](#impact-of-a-dbt-change-in-ci)).
-Deploying to a BI tool comes next. The plan is in
+**Status:** the schema is `v1alpha1` and may still change in breaking ways. What works today:
+
+- `puxti scan` reads specs into the Knowledge Graph, so `puxti impact` shows the charts and
+  dashboards a dbt change reaches. See [In the Knowledge Graph](#in-the-knowledge-graph).
+- `puxti validate` checks specs against each other and the dbt project. See
+  [Validate in CI](#validate-in-ci).
+- `puxti impact --state` lists the specs a dbt change breaks before it merges. See
+  [Impact of a dbt change in CI](#impact-of-a-dbt-change-in-ci), and
+  [A GitHub Actions job](#a-github-actions-job) for both checks in one workflow.
+
+Deploying specs to a BI tool comes next. The plan is in
 [#28](https://github.com/puxti-labs/puxti/issues/28).
 
 ## Layout
@@ -221,6 +226,44 @@ Lineage between models comes from `depends_on` in both manifests, so the depende
 model are found too. Downstream models are followed at model level: a dataset downstream of a
 changed model is affected, without the column detail. `--json` prints the changed models, the
 assets with their reasons, and the findings.
+
+## A GitHub Actions job
+
+Both checks in one pull request job. It assumes the production deploy workflow uploads its
+`target/manifest.json` and `target/catalog.json` as an artifact named `prod-target`, and that
+the warehouse credentials and a CI schema come from the `ci` target in `profiles.yml`. Replace
+`dbt-duckdb` with your adapter.
+
+```yaml
+name: bi-specs
+on: pull_request
+
+jobs:
+  bi-specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install puxti dbt-duckdb
+      - uses: dawidd6/action-download-artifact@v6   # the latest prod-target from the deploy workflow
+        with:
+          workflow: deploy.yml
+          branch: main
+          name: prod-target
+          path: prod-target
+      - run: dbt deps
+      - run: dbt build --select state:modified+ --defer --state prod-target --target ci --full-refresh
+      - run: dbt docs generate --target ci
+      - run: puxti validate --dbt-project-dir .
+      - run: puxti impact --state prod-target --dbt-project-dir .
+```
+
+`puxti validate` fails the job on a spec error, whether or not this pull request caused it;
+`puxti impact --state` fails it only on a spec this pull request breaks. Run `impact` with
+`if: always()` to see both reports when `validate` fails. Neither command needs an LLM key, a
+GitHub token or a Knowledge Graph.
 
 ## Common fields and the escape hatch
 
