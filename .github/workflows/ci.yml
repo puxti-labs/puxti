@@ -59,3 +59,12 @@ jobs:
 
       - name: Check sdist contents
         run: scripts/check_sdist.sh dist
+
+      # A clean install has no dev extras, so an import that only a dev
+      # dependency satisfies (httpx via pytest-httpx, as in 0.21.0) fails here.
+      - name: Import every module from a clean wheel install
+        run: |
+          uv venv /tmp/clean
+          uv pip install --python /tmp/clean --find-links dist dist/puxti-[0-9]*.whl
+          /tmp/clean/bin/python -c "import importlib, pkgutil, puxti; [importlib.import_module(m.name) for m in pkgutil.walk_packages(puxti.__path__, 'puxti.') if m.name != 'puxti.__main__']"
+          /tmp/clean/bin/puxti --help > /dev/null
