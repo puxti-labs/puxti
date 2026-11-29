@@ -198,7 +198,9 @@ async def test_any_source_matches_a_scan_from_another_checkout(graph, tmp_path):
 
 async def test_any_source_still_sees_different_contents(graph, tmp_path):
     ci = _dbt_project(tmp_path / "ci")
-    await _record(graph, [DbtConnector({"project_dir": str(ci)})], datetime(2026, 11, 1, tzinfo=UTC))
+    await _record(
+        graph, [DbtConnector({"project_dir": str(ci)})], datetime(2026, 11, 1, tzinfo=UTC)
+    )
     dev = _copy_project(ci, tmp_path / "dev" / "shop")
     (dev / "models" / "orders.sql").write_text("select 2 as order_id")
 
