@@ -1,5 +1,6 @@
 """`puxti health` — connectivity checks for all configured services."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from puxti.cli import app
@@ -384,9 +385,12 @@ def test_health_silent_for_unconfigured_prisma_and_sql_views():
 
 
 def _health_against_real_graph(tmp_path, edit_after_scan: bool, kind: str = "local",
-                               unbuilt: bool = False):
+                               unbuilt: bool = False, run_extra: dict | None = None,
+                               before_health=None):
     """Run `puxti health` on a real dbt project and a real SQLite graph that
-    holds the scan run a completed scan of that project would record."""
+    holds the scan run a completed scan of that project would record.
+    `run_extra` adds ScanRun fields; `before_health(tmp_path, project)` runs
+    after seeding, before health."""
     import asyncio
     import json
 
@@ -409,10 +413,13 @@ def _health_against_real_graph(tmp_path, edit_after_scan: bool, kind: str = "loc
         [(connector, fp)] = fingerprint_all([DbtConnector({"project_dir": str(project)})])
         await graph.record_scan_run(ScanRun(
             connector="dbt", source=fp.source, project="shop", fingerprint=fp.digest,
+            **(run_extra or {}),
         ))
         await graph.close()
 
     asyncio.run(seed())
+    if before_health is not None:
+        before_health(tmp_path, project)
     if unbuilt:
         (project / "target" / "manifest.json").unlink()
     if edit_after_scan:
@@ -465,3 +472,144 @@ def test_health_says_when_it_cannot_compare(tmp_path):
     assert "Knowledge Graph freshness: cannot compare" in out
     assert "dbt: inputs cannot be fingerprinted" in out
     assert "up to date" not in out
+
+
+# ── the scanned commit and separate reasons (#108) ───────────────────────────
+
+
+def _parts(tmp_path):
+    from puxti.connectors.dbt import DbtConnector
+    from puxti.core.staleness import fingerprint_all
+
+    [(_, fp)] = fingerprint_all([DbtConnector({"project_dir": str(tmp_path / "shop")})])
+    return {
+        "inputs_digest": fp.inputs_digest, "settings_digest": fp.settings_digest,
+        "puxti_version": fp.puxti_version,
+    }
+
+
+def _repo_at_scan(tmp_path, project):
+    """Commit the workspace, point origin/main at it, and return the commit."""
+    from tests.core.test_git_state import git, init_repo
+
+    (tmp_path / ".gitignore").write_text("graph.db*\nshop/target/\n")
+    head = init_repo(tmp_path)
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", head)
+    return head
+
+
+def test_health_names_the_commit_the_graph_describes(tmp_path):
+    result = _health_against_real_graph(
+        tmp_path, edit_after_scan=False,
+        run_extra={"git_commit": "abc1234" + "0" * 33, "git_branch": "main"},
+    )
+    out = plain(result.output)
+    assert "Knowledge Graph up to date" in out
+    assert "graph describes main@abc1234" in out
+    # A local graph is not compared with a base branch.
+    assert "origin/" not in out
+
+
+def test_health_without_a_recorded_commit_names_none(tmp_path):
+    out = plain(_health_against_real_graph(tmp_path, edit_after_scan=False).output)
+    assert "graph describes" not in out
+
+
+def test_health_says_the_shared_base_moved_past_the_graph(tmp_path):
+    from tests.core.test_git_state import commit_all, git
+
+    commits = {}
+
+    def scanned_then_main_moves(root, project):
+        commits["scanned"] = _repo_at_scan(root, project)
+        (project / "models" / "orders.sql").write_text("select 2 as order_id")
+        git(root, "update-ref", "refs/remotes/origin/main", commit_all(root))
+
+    # The run records the commit the scan read, which the callback creates.
+    result = _health_against_real_graph(
+        tmp_path, edit_after_scan=False, kind="shared",
+        before_health=lambda root, project: _record_commit(root, project, scanned_then_main_moves),
+    )
+    out = plain(result.output)
+    assert result.exit_code == 0, out
+    assert f"graph describes main@{commits['scanned'][:7]}" in out
+    assert "origin/main has moved past the graph: CI has not rescanned" in out
+    assert "local changes are not in it" not in out
+
+
+def test_health_says_a_shared_graph_at_the_base_differs_only_here(tmp_path):
+    def branch_edit(root, project):
+        _repo_at_scan(root, project)
+        (project / "models" / "orders.sql").write_text("select 3 as order_id")
+
+    result = _health_against_real_graph(
+        tmp_path, edit_after_scan=False, kind="shared",
+        before_health=lambda root, project: _record_commit(root, project, branch_edit),
+    )
+    out = plain(result.output)
+    assert "Knowledge Graph (shared) differs from these files: local changes are not in it" in out
+    assert "the graph is at origin/main: any difference is in this checkout" in out
+    assert "dbt: files changed since the last scan" in out
+
+
+def _record_commit(root, project, make_repo):
+    """Run `make_repo`, then stamp the graph's run with the commit it scanned
+    (origin/main before any later commit), as CI's scan would have."""
+    import asyncio
+
+    from puxti.core.graph import SqliteKnowledgeGraph
+    from tests.core.test_git_state import git
+
+    parts = _parts(root)  # the files as scanned, before make_repo edits them
+    make_repo(root, project)
+    first = git(root, "rev-list", "--max-parents=0", "HEAD")
+
+    async def stamp():
+        graph = SqliteKnowledgeGraph(root / "graph.db")
+        await graph.connect()
+        run = await graph.get_last_project_scan_run("dbt", "shop")
+        await graph.record_scan_run(run.model_copy(update={
+            "id": "stamped", "git_commit": first, "git_branch": "main",
+            "scanned_at": run.scanned_at + timedelta(seconds=1),
+            **parts,
+        }))
+        await graph.close()
+
+    asyncio.run(stamp())
+
+
+def test_health_shows_a_version_difference_on_a_shared_graph_as_a_note(tmp_path):
+    def as_older_puxti(root, project):
+        import asyncio
+
+        from puxti.core.graph import SqliteKnowledgeGraph
+
+        async def stamp():
+            graph = SqliteKnowledgeGraph(root / "graph.db")
+            await graph.connect()
+            run = await graph.get_last_project_scan_run("dbt", "shop")
+            with patch("puxti.core.staleness.__version__", "0.0.1"):
+                from puxti.connectors.dbt import DbtConnector
+                from puxti.core.staleness import fingerprint_all
+
+                [(_, fp)] = fingerprint_all([DbtConnector({"project_dir": str(project)})])
+            await graph.record_scan_run(run.model_copy(update={
+                "id": "older", "scanned_at": run.scanned_at + timedelta(seconds=1),
+                "fingerprint": fp.digest, "inputs_digest": fp.inputs_digest,
+                "settings_digest": fp.settings_digest, "puxti_version": "0.0.1",
+            }))
+            await graph.close()
+
+        asyncio.run(stamp())
+
+    shared = plain(_health_against_real_graph(
+        tmp_path / "s", edit_after_scan=False, kind="shared", before_health=as_older_puxti,
+    ).output)
+    assert "Knowledge Graph up to date" in shared
+    assert "dbt: scanned with puxti 0.0.1, this is puxti " in shared
+
+    local = plain(_health_against_real_graph(
+        tmp_path / "l", edit_after_scan=False, before_health=as_older_puxti,
+    ).output)
+    assert "Knowledge Graph stale: run puxti scan" in local
+    assert "dbt: scanned with puxti 0.0.1, this is puxti " in local

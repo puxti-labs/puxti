@@ -10,7 +10,9 @@ Graph; validate_bi_specs reads the BI spec folder and the dbt project's target/ 
   validate_bi_specs — check BI specs against each other and the dbt project
 
 The five graph tools add `scanned_at`, `stale` and `graph` to every response, comparing
-the graph with the workspace's files at call time (see puxti.core.staleness).
+the graph with the workspace's files at call time (see puxti.core.staleness), and the
+checkout it was scanned from: `scanned_commit`, `scanned_branch`, and on a shared graph
+`base_branch` and `base_moved`.
 """
 
 from __future__ import annotations
@@ -23,7 +25,14 @@ from mcp.server.mcpserver import MCPServer
 
 from puxti.connectors.registry import build_configured_connectors
 from puxti.core.graph import GraphStore, KnowledgeGraph
-from puxti.core.staleness import Staleness, check_staleness, fingerprint_all, graph_kind
+from puxti.core.staleness import (
+    Staleness,
+    check_staleness,
+    compare_base,
+    fingerprint_all,
+    graph_kind,
+    workspace_base_branch,
+)
 from puxti.models import EntityStatus, EntityType
 from puxti.settings import settings
 from puxti.workspace import load_workspace
@@ -42,6 +51,10 @@ mcp = MCPServer(
         "graph. stale true means the graph may be out of date for this project (files "
         "changed since the last scan, part of it never scanned, or an empty graph): say the "
         "answer may not reflect the current files. "
+        "scanned_commit and scanned_branch name the checkout the graph describes, or are "
+        "null. On a shared graph, base_moved true means origin/<base_branch> has moved past "
+        "scanned_commit (CI has not rescanned); false means it has not, so a difference is "
+        "in the user's checkout; null means it cannot be told. "
         'Suggest `puxti scan` only when graph is "local". '
         'A "shared" graph is the team\'s reference, refreshed by CI, '
         "and may not include the user's branch."
@@ -85,7 +98,12 @@ async def _staleness(graph: GraphStore) -> Staleness:
         # Hashing reads every input file (the whole dbt manifest), so it runs
         # off the event loop.
         fingerprints = await asyncio.to_thread(fingerprint_all, connectors)
-        return await check_staleness(graph, fingerprints, any_source=True)
+        shared = graph_kind(graph) == "shared"
+        status = await check_staleness(graph, fingerprints, any_source=True, shared=shared)
+        if shared:
+            # git runs off the event loop too.
+            await asyncio.to_thread(compare_base, status, fingerprints, workspace_base_branch(ws))
+        return status
     except Exception as exc:
         logger.warning("Cannot check Knowledge Graph staleness: %s", exc)
         return Staleness(stale=None, scanned_at=None)
@@ -94,12 +112,19 @@ async def _staleness(graph: GraphStore) -> Staleness:
 async def _respond(graph: GraphStore, payload: dict) -> str:
     """Every graph tool's response carries `scanned_at` (oldest last completed
     scan across connectors, ISO 8601, or null), `stale` (true when the files
-    differ from that scan, null when they cannot be compared) and `graph`
-    ("local" or "shared")."""
+    differ from that scan, null when they cannot be compared), `graph`
+    ("local" or "shared"), `scanned_commit` and `scanned_branch` (the checkout
+    the graph was scanned from, or null), and, on a shared graph, `base_branch`
+    and `base_moved` (whether origin/<base_branch> has moved past
+    scanned_commit; null when that cannot be told, and always null locally)."""
     status = await _staleness(graph)
     payload["scanned_at"] = status.scanned_at.isoformat() if status.scanned_at else None
     payload["stale"] = status.stale
     payload["graph"] = graph_kind(graph)
+    payload["scanned_commit"] = status.commit
+    payload["scanned_branch"] = status.branch
+    payload["base_branch"] = status.base_branch
+    payload["base_moved"] = status.base_moved
     return json.dumps(payload)
 
 
@@ -133,7 +158,8 @@ async def search_entities(query: str, type: str | None = None, limit: int = 20) 
 
     Returns JSON: {query, type,
     results: [{entity_id, name, type, project, status, definition}], total_count,
-    truncated, scanned_at, stale, graph} where definition is the first line of the
+    truncated, scanned_at, stale, graph, scanned_commit, scanned_branch, base_branch,
+    base_moved} where definition is the first line of the
     current definition, or null, and truncated is true when more entities matched than
     limit allowed: narrow the query, pass a type, or raise limit.
     """
@@ -189,7 +215,8 @@ async def impact_of_change(entity_id: str, change_type: str | None = None) -> st
     drop or type_change (both).
 
     Returns JSON: {entity_id, change_type,
-    dependents: [{entity_id, name, type, hop, relationship}], total_count, scanned_at, stale, graph}
+    dependents: [{entity_id, name, type, hop, relationship}], total_count, scanned_at, stale,
+    graph, scanned_commit, scanned_branch, base_branch, base_moved}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -253,7 +280,7 @@ async def consumers(entity_id: str) -> str:
     an entity before you change it.
 
     Returns JSON: {entity_id, consumers: [{entity_id, name, type, project}], total_count,
-    scanned_at, stale, graph}
+    scanned_at, stale, graph, scanned_commit, scanned_branch, base_branch, base_moved}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -297,7 +324,7 @@ async def definition_history(entity_id: str) -> str:
 
     Returns JSON: {entity_id,
     history: [{version, description, created_by, created_at}], total_versions,
-    scanned_at, stale, graph}
+    scanned_at, stale, graph, scanned_commit, scanned_branch, base_branch, base_moved}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)
@@ -332,7 +359,7 @@ async def describe_entity(entity_id: str) -> str:
     understand what an entity means and how it relates to others.
 
     Returns JSON: {entity_id, name, type, connector, project, definition, semantic_edges,
-    scanned_at, stale, graph}
+    scanned_at, stale, graph, scanned_commit, scanned_branch, base_branch, base_moved}
     """
     graph = await _graph_connect()
     entity = await graph.get_entity_by_id(entity_id)

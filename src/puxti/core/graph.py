@@ -109,10 +109,57 @@ CREATE TABLE IF NOT EXISTS scan_runs (
     source TEXT NOT NULL,
     project TEXT NOT NULL DEFAULT '',
     fingerprint TEXT NOT NULL,
-    scanned_at TEXT NOT NULL
+    scanned_at TEXT NOT NULL,
+    inputs_digest TEXT,
+    settings_digest TEXT,
+    puxti_version TEXT,
+    git_commit TEXT,
+    git_branch TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_scan_runs_source ON scan_runs(connector, source, scanned_at);
 """
+
+
+# scan_runs columns added after the table shipped, all nullable. Both backends'
+# _migrate add them to an existing graph; a read-only connection skips
+# migrations, so its reads select NULL for any it finds missing.
+SCAN_RUN_ADDED_COLUMNS = (
+    "inputs_digest",
+    "settings_digest",
+    "puxti_version",
+    "git_commit",
+    "git_branch",
+)
+_SCAN_RUN_COLUMNS = ("id", "connector", "source", "project", "fingerprint", "scanned_at")
+
+
+def scan_run_select(missing: set[str]) -> str:
+    """SELECT over scan_runs for a ScanRun, with NULL for columns in `missing`.
+    Column names come from the constants above, never from input."""
+    added = (f"NULL AS {c}" if c in missing else c for c in SCAN_RUN_ADDED_COLUMNS)
+    return f"SELECT {', '.join((*_SCAN_RUN_COLUMNS, *added))} FROM scan_runs"
+
+
+def scan_run_insert(placeholders: list[str]) -> str:
+    columns = (*_SCAN_RUN_COLUMNS, *SCAN_RUN_ADDED_COLUMNS)
+    return f"INSERT INTO scan_runs ({', '.join(columns)}) VALUES ({', '.join(placeholders)})"
+
+
+def scan_run_values(run: ScanRun) -> tuple:
+    """Values for scan_run_insert, in its column order."""
+    return (
+        run.id,
+        run.connector,
+        run.source,
+        run.project,
+        run.fingerprint,
+        run.scanned_at.isoformat(),
+        run.inputs_digest,
+        run.settings_digest,
+        run.puxti_version,
+        run.git_commit,
+        run.git_branch,
+    )
 
 
 # Shared by both backends' purge_project ($1 is the project; SQLite swaps in ?).
@@ -410,6 +457,8 @@ class SqliteKnowledgeGraph:
         self._db: aiosqlite.Connection | None = None
         # Tables a read-only connection found missing; see connect(read_only=True).
         self._missing_tables: set[str] = set()
+        # SCAN_RUN_ADDED_COLUMNS a read-only connection found missing.
+        self._missing_scan_columns: set[str] = set()
 
     async def connect(self, read_only: bool = False) -> None:
         """Open the graph. `read_only=True` never creates the file, the schema
@@ -426,6 +475,10 @@ class SqliteKnowledgeGraph:
             async with self._db.execute("SELECT name FROM sqlite_master WHERE type='table'") as cur:
                 present = {row["name"] for row in await cur.fetchall()}
             self._missing_tables = {"entities", "scan_runs"} - present
+            if "scan_runs" in present:
+                async with self._db.execute("PRAGMA table_info(scan_runs)") as cur:
+                    columns = {row["name"] for row in await cur.fetchall()}
+                self._missing_scan_columns = set(SCAN_RUN_ADDED_COLUMNS) - columns
             return
         if str(self._db_path) != ":memory:":
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -449,6 +502,12 @@ class SqliteKnowledgeGraph:
                 "ALTER TABLE entities ADD COLUMN status TEXT NOT NULL DEFAULT 'bound'"
             )
         await self._db.execute("CREATE INDEX IF NOT EXISTS idx_entities_status ON entities(status)")
+        async with self._db.execute("PRAGMA table_info(scan_runs)") as cur:
+            scan_columns = {row["name"] for row in await cur.fetchall()}
+        for column in SCAN_RUN_ADDED_COLUMNS:
+            if column not in scan_columns:
+                # Older runs keep NULL: their parts and checkout were never recorded.
+                await self._db.execute(f"ALTER TABLE scan_runs ADD COLUMN {column} TEXT")
         await self._db.commit()
 
     async def close(self) -> None:
@@ -1053,16 +1112,7 @@ class SqliteKnowledgeGraph:
             (run.connector, run.project, run.source),
         )
         await self._db.execute(
-            "INSERT INTO scan_runs (id, connector, source, project, fingerprint, scanned_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                run.id,
-                run.connector,
-                run.source,
-                run.project,
-                run.fingerprint,
-                run.scanned_at.isoformat(),
-            ),
+            scan_run_insert(["?"] * len(scan_run_values(run))), scan_run_values(run)
         )
         await self._db.commit()
 
@@ -1083,7 +1133,7 @@ class SqliteKnowledgeGraph:
         if "scan_runs" in self._missing_tables:
             return None
         async with self._db.execute(
-            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            f"{scan_run_select(self._missing_scan_columns)} "
             "WHERE connector=? AND source=? ORDER BY scanned_at DESC LIMIT 1",
             (connector, source),
         ) as cur:
@@ -1096,7 +1146,7 @@ class SqliteKnowledgeGraph:
         if "scan_runs" in self._missing_tables:
             return None
         async with self._db.execute(
-            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            f"{scan_run_select(self._missing_scan_columns)} "
             "WHERE connector=? AND project=? ORDER BY scanned_at DESC LIMIT 1",
             (connector, project),
         ) as cur:

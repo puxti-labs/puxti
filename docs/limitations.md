@@ -8,7 +8,13 @@
 
 Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, and BI specs always record `bi`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
 
-A difference in puxti version or connector settings between the scan and the checkout also reads as stale, with the same reason as a file change: a scan run does not yet record them apart ([#108](https://github.com/puxti-labs/puxti/issues/108)).
+A scan recorded by an earlier puxti version kept no separate settings hash or version, so a difference there reads as stale with the combined reason `changed since the last scan (files, connector settings or puxti version)` until the next scan.
+
+## The scanned commit
+
+A scan records the commit HEAD points at, and only when the scanned inputs match it. For dbt that is the whole project folder, since the manifest in `target/` is usually ignored by git. puxti does not check that `target/manifest.json` was built from that commit: a manifest left over from another branch is recorded under the current commit. Run `dbt parse` (or your build) before `puxti scan` in CI.
+
+`base_moved` reads `origin/<branch>` as last fetched in the checkout where the MCP server or `puxti health` runs; puxti never fetches. Only a remote named `origin` is compared.
 
 ## Column renames and Jinja
 

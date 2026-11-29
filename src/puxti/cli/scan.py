@@ -10,6 +10,7 @@ from puxti.cli._app import app
 from puxti.cli._shared import _load_workspace, _run, console, err_console
 from puxti.connectors.base import BaseConnector
 from puxti.connectors.registry import build_configured_connectors
+from puxti.core.git_state import GitCheckout
 from puxti.core.graph import GraphStore, KnowledgeGraph
 from puxti.core.resolution import build_reference_index
 from puxti.core.scanner import SemanticScanner
@@ -18,6 +19,7 @@ from puxti.core.staleness import (
     check_staleness,
     connector_project,
     fingerprint_all,
+    scan_checkout,
 )
 from puxti.llm import COST_UNKNOWN_HINT
 from puxti.models import EntityType, ScanRun
@@ -126,15 +128,22 @@ async def _record_scan_runs(
     graph: GraphStore,
     fingerprints: Fingerprints,
     incomplete: set[str],
+    checkouts: dict[str, GitCheckout | None],
 ) -> None:
     for connector, fp in fingerprints:
         if fp is not None and connector.name not in incomplete:
+            checkout = checkouts.get(connector.name)
             await graph.record_scan_run(
                 ScanRun(
                     connector=connector.name,
                     source=fp.source,
                     project=connector_project(connector),
                     fingerprint=fp.digest,
+                    inputs_digest=fp.inputs_digest,
+                    settings_digest=fp.settings_digest,
+                    puxti_version=fp.puxti_version,
+                    git_commit=checkout.commit if checkout else None,
+                    git_branch=checkout.branch if checkout else None,
                 )
             )
 
@@ -212,6 +221,9 @@ async def _run_scan(
             raise typer.Exit(EXIT_RESCAN_NEEDED)
         return
 
+    # Read with the fingerprints, before scanning, for the same reason.
+    checkouts = {c.name: scan_checkout(c, fp) for c, fp in fingerprints if fp is not None}
+
     reference_index = await _reference_index(connectors)
 
     graph = KnowledgeGraph()
@@ -236,7 +248,7 @@ async def _run_scan(
         # A connector whose edge proposals were truncated or skipped is not
         # recorded: the scanner just asked for a re-run, which --if-changed must
         # not skip.
-        await _record_scan_runs(graph, fingerprints, incomplete)
+        await _record_scan_runs(graph, fingerprints, incomplete, checkouts)
     finally:
         await graph.close()
 

@@ -3,13 +3,14 @@ real dbt connector and a real SQLite graph."""
 
 import json
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 
 from puxti.connectors.dbt import DbtConnector
 from puxti.connectors.sql_views import SqlViewsConnector
 from puxti.core.graph import SqliteKnowledgeGraph
-from puxti.core.staleness import check_staleness, fingerprint_all
+from puxti.core.staleness import Staleness, check_staleness, fingerprint_all
 from puxti.models import Entity, EntityType, ScanRun
 
 MANIFEST = {
@@ -266,3 +267,180 @@ def test_absolute_manifest_paths_in_two_checkouts_fingerprint_the_same(tmp_path)
         })
 
     assert fingerprint_all([at(ci)])[0][1].digest == fingerprint_all([at(dev)])[0][1].digest
+
+
+# ── separate reasons and the scanned commit (#108) ───────────────────────────
+
+
+async def _record_parts(graph, connectors, at=None, **extra) -> None:
+    """Record runs the way `puxti scan` does: with the fingerprint's parts."""
+    for connector, fp in fingerprint_all(connectors):
+        await graph.record_scan_run(ScanRun(
+            connector=connector.name, source=fp.source, project="shop",
+            fingerprint=fp.digest, inputs_digest=fp.inputs_digest,
+            settings_digest=fp.settings_digest, puxti_version=fp.puxti_version,
+            scanned_at=at or datetime(2026, 11, 1, tzinfo=UTC), **extra,
+        ))
+
+
+def _views(project, **config):
+    (project / "views").mkdir(exist_ok=True)
+    (project / "views" / "v.sql").write_text("create view v as select 1 as x")
+    return SqlViewsConnector({"project_dir": str(project), "views_dir": "views", **config})
+
+
+def test_fingerprint_keeps_its_parts_apart(tmp_path):
+    from puxti import __version__
+
+    [(connector, fp)] = fingerprint_all([DbtConnector({"project_dir": str(_dbt_project(tmp_path))})])
+    assert fp.inputs_digest == connector.source_fingerprint().digest
+    assert fp.puxti_version == __version__
+    assert fp.settings_digest and fp.settings_digest != fp.digest
+    # The version is not part of the settings digest.
+    with patch("puxti.core.staleness.__version__", "99.0.0"):
+        [(_, upgraded)] = fingerprint_all([connector])
+    assert upgraded.settings_digest == fp.settings_digest
+    assert upgraded.digest != fp.digest
+
+
+async def test_a_file_change_says_files(graph, tmp_path):
+    project = _dbt_project(tmp_path)
+    connectors = [DbtConnector({"project_dir": str(project)})]
+    await _record_parts(graph, connectors)
+    (project / "models" / "orders.sql").write_text("select 2 as order_id")
+    status = await check_staleness(graph, fingerprint_all([DbtConnector({"project_dir": str(project)})]))
+    assert status.stale is True
+    assert status.reasons == ["dbt: files changed since the last scan"]
+
+
+async def test_a_settings_change_says_settings(graph, tmp_path):
+    project = tmp_path / "app"
+    project.mkdir()
+    await _record_parts(graph, [_views(project)])
+    status = await check_staleness(graph, fingerprint_all([_views(project, dialect="postgres")]))
+    assert status.stale is True
+    assert status.reasons == ["sql_views: connector settings changed since the last scan"]
+
+
+async def test_a_version_change_alone_is_stale_on_a_local_graph(graph, tmp_path):
+    connectors = [DbtConnector({"project_dir": str(_dbt_project(tmp_path))})]
+    await _record_parts(graph, connectors)
+    with patch("puxti.core.staleness.__version__", "99.0.0"):
+        status = await check_staleness(graph, fingerprint_all(connectors), any_source=True)
+    assert status.stale is True
+    assert len(status.reasons) == 1
+    assert status.reasons[0].startswith("dbt: scanned with puxti ")
+    assert status.reasons[0].endswith(", this is puxti 99.0.0")
+
+
+async def test_a_version_change_alone_is_a_note_on_a_shared_graph(graph, tmp_path):
+    connectors = [DbtConnector({"project_dir": str(_dbt_project(tmp_path))})]
+    await _record_parts(graph, connectors)
+    with patch("puxti.core.staleness.__version__", "99.0.0"):
+        status = await check_staleness(
+            graph, fingerprint_all(connectors), any_source=True, shared=True
+        )
+    assert status.stale is False
+    assert status.reasons == []
+    assert status.notes[0].endswith(", this is puxti 99.0.0")
+
+
+async def test_a_version_change_with_a_file_change_is_stale_on_a_shared_graph(graph, tmp_path):
+    project = _dbt_project(tmp_path)
+    await _record_parts(graph, [DbtConnector({"project_dir": str(project)})])
+    (project / "models" / "orders.sql").write_text("select 2 as order_id")
+    with patch("puxti.core.staleness.__version__", "99.0.0"):
+        status = await check_staleness(
+            graph, fingerprint_all([DbtConnector({"project_dir": str(project)})]),
+            any_source=True, shared=True,
+        )
+    assert status.stale is True
+    assert status.reasons[0] == "dbt: files changed since the last scan"
+    assert status.reasons[1].startswith("dbt: scanned with puxti ")
+    assert status.notes == []
+
+
+async def test_a_run_without_parts_keeps_the_combined_reason(graph, tmp_path):
+    # Recorded before #108: only the combined fingerprint is known.
+    project = _dbt_project(tmp_path)
+    await _record(graph, [DbtConnector({"project_dir": str(project)})], datetime(2026, 11, 1, tzinfo=UTC))
+    with patch("puxti.core.staleness.__version__", "99.0.0"):
+        status = await check_staleness(
+            graph, fingerprint_all([DbtConnector({"project_dir": str(project)})]), shared=True
+        )
+    assert status.stale is True
+    assert status.reasons == [
+        "dbt: changed since the last scan (files, connector settings or puxti version)"
+    ]
+
+
+async def test_the_commit_every_connector_scanned_is_reported(graph, tmp_path):
+    project = _dbt_project(tmp_path)
+    connectors = [DbtConnector({"project_dir": str(project)}), _views(project)]
+    await _record_parts(graph, connectors, git_commit="a" * 40, git_branch="main")
+    status = await check_staleness(graph, fingerprint_all(connectors))
+    assert (status.commit, status.branch) == ("a" * 40, "main")
+
+
+async def test_connectors_on_different_commits_report_none(graph, tmp_path):
+    project = _dbt_project(tmp_path)
+    dbt, views = DbtConnector({"project_dir": str(project)}), _views(project)
+    fps = dict((c.name, fp) for c, fp in fingerprint_all([dbt, views]))
+    for name, commit in (("dbt", "a" * 40), ("sql_views", "b" * 40)):
+        await graph.record_scan_run(ScanRun(
+            connector=name, source=fps[name].source, project="shop",
+            fingerprint=fps[name].digest, git_commit=commit, git_branch="main",
+        ))
+    status = await check_staleness(graph, fingerprint_all([dbt, views]))
+    assert status.commit is None
+    assert status.branch == "main"
+
+
+async def test_a_never_scanned_connector_reports_no_commit(graph, tmp_path):
+    project = _dbt_project(tmp_path)
+    await _record_parts(graph, [DbtConnector({"project_dir": str(project)})], git_commit="a" * 40)
+    status = await check_staleness(
+        graph, fingerprint_all([DbtConnector({"project_dir": str(project)}), _views(project)])
+    )
+    assert status.commit is None
+
+
+async def test_compare_base_uses_the_scanned_branch_then_the_workspace_one(graph, tmp_path):
+    from puxti.core.staleness import compare_base
+    from tests.core.test_git_state import commit_all, git, init_repo
+
+    repo = tmp_path / "repo"
+    project = _dbt_project(repo)
+    scanned = init_repo(repo)
+    connectors = [DbtConnector({"project_dir": str(project)})]
+    (project / "models" / "orders.sql").write_text("select 2 as order_id")
+    git(repo, "update-ref", "refs/remotes/origin/main", commit_all(repo))
+    fingerprints = fingerprint_all(connectors)
+
+    status = Staleness(stale=False, scanned_at=None, commit=scanned, branch="main")
+    compare_base(status, fingerprints, base_branch="develop")
+    assert (status.base_branch, status.base_moved) == ("main", True)
+
+    # A detached CI checkout records no branch: the workspace's base branch is used.
+    detached = Staleness(stale=False, scanned_at=None, commit=scanned)
+    compare_base(detached, fingerprints, base_branch="main")
+    assert (detached.base_branch, detached.base_moved) == ("main", True)
+
+    unknown = Staleness(stale=False, scanned_at=None)
+    compare_base(unknown, fingerprints, base_branch="main")
+    assert (unknown.base_branch, unknown.base_moved) == (None, None)
+
+
+def test_scan_checkout_covers_the_dbt_project_not_just_the_manifest(tmp_path):
+    from puxti.core.staleness import scan_checkout
+    from tests.core.test_git_state import init_repo
+
+    repo = tmp_path / "repo"
+    project = _dbt_project(repo)
+    (repo / ".gitignore").write_text("shop/target/\n")
+    init_repo(repo)
+    [(connector, fp)] = fingerprint_all([DbtConnector({"project_dir": str(project)})])
+    assert scan_checkout(connector, fp) is not None
+    # The manifest is ignored build output, but the model file is an input.
+    (project / "models" / "orders.sql").write_text("select 2 as order_id")
+    assert scan_checkout(connector, fp) is None

@@ -17,8 +17,10 @@ from pathlib import Path
 
 from puxti import __version__
 from puxti.connectors.base import BaseConnector
+from puxti.core.git_state import GitCheckout, base_moved, checkout_commit
 from puxti.core.graph import GraphStore
-from puxti.models import SourceFingerprint
+from puxti.models import ScanRun, SourceFingerprint
+from puxti.workspace import WorkspaceConfig
 
 logger = logging.getLogger(__name__)
 
@@ -74,20 +76,28 @@ def connector_fingerprint(
     # The full connector set is part of every key: cross-connector references
     # resolve only when connectors are scanned together, so scanning Prisma and
     # SQL views separately and then together must not look unchanged.
+    config = _portable(connector.config)
+    others = sorted(
+        json.dumps([c.name, _portable(c.config)], sort_keys=True, default=str) for c in connectors
+    )
     settings_key = json.dumps(
-        {
-            "config": _portable(connector.config),
-            "puxti": __version__,
-            "connectors": sorted(
-                json.dumps([c.name, _portable(c.config)], sort_keys=True, default=str)
-                for c in connectors
-            ),
-        },
+        {"config": config, "puxti": __version__, "connectors": others},
         sort_keys=True,
         default=str,
     )
     digest = hashlib.sha256(f"{fp.digest}\0{settings_key}".encode()).hexdigest()
-    return SourceFingerprint(source=fp.source, digest=digest)
+    # The same settings without the version, hashed on their own so a settings
+    # change and an upgrade read as separate reasons.
+    settings_digest = hashlib.sha256(
+        json.dumps({"config": config, "connectors": others}, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    return SourceFingerprint(
+        source=fp.source,
+        digest=digest,
+        inputs_digest=fp.digest,
+        settings_digest=settings_digest,
+        puxti_version=__version__,
+    )
 
 
 def fingerprint_all(connectors: list[BaseConnector]) -> Fingerprints:
@@ -102,6 +112,24 @@ def connector_project(connector: BaseConnector) -> str:
     except Exception as exc:
         logger.warning("Cannot read %s project name for its scan run: %s", connector.name, exc)
         return ""
+
+
+def git_paths(connector: BaseConnector, fp: SourceFingerprint) -> list[str]:
+    """The paths whose git state a scan of `connector` depends on. dbt reads a
+    built manifest, usually ignored by git, so its whole project counts; every
+    other connector's fingerprint source is the folder or file it reads."""
+    project_dir = connector.config.get("project_dir") if connector.name == "dbt" else None
+    return [str(project_dir), fp.source] if project_dir else [fp.source]
+
+
+def scan_checkout(connector: BaseConnector, fp: SourceFingerprint) -> GitCheckout | None:
+    """The commit a scan of `connector` reads, for its scan run; None outside a
+    repository or with uncommitted changes to its inputs. Never raises."""
+    try:
+        return checkout_commit(git_paths(connector, fp))
+    except Exception as exc:
+        logger.warning("Cannot read the git commit for %s: %s", connector.name, exc)
+        return None
 
 
 def graph_kind(graph: GraphStore) -> str:
@@ -119,21 +147,64 @@ class Staleness:
 
     `stale` is True when the graph is empty, or a connector's fingerprint
     (files, settings, puxti version) differs from its last completed scan or it
-    has none; False when all match; None when nothing proves a change but
+    has none (except a puxti version difference alone on a shared graph,
+    which is a note); False when all match; None when nothing proves a change but
     something could not be compared: no connector is configured, or a
     connector's inputs cannot be read.
     `scanned_at` is the oldest of each connector's last completed scan, the
     time the whole graph is at least as fresh as; None when any connector has
     no scan to compare with. `reasons` lists everything that is not known to
-    match, which is what `scan --if-changed` rescans on."""
+    match, which is what `scan --if-changed` rescans on. `notes` lists
+    differences that do not make the graph stale (a puxti version difference
+    alone on a shared graph).
+
+    `commit` and `branch` are the checkout every connector's last scan read,
+    when all of them recorded the same one; None otherwise. `base_branch` and
+    `base_moved` are filled by compare_base, for a shared graph only."""
 
     stale: bool | None
     scanned_at: datetime | None
     reasons: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    commit: str | None = None
+    branch: str | None = None
+    base_branch: str | None = None
+    base_moved: bool | None = None
+
+
+#: Reason for a run recorded before its fingerprint's parts were kept apart.
+COMBINED_CHANGE = "changed since the last scan (files, connector settings or puxti version)"
+
+
+def _differences(run: ScanRun, fp: SourceFingerprint) -> tuple[list[str], bool]:
+    """What differs between a run and a current fingerprint whose combined
+    digests differ, and whether it is the puxti version alone."""
+    parts = (run.inputs_digest, run.settings_digest, run.puxti_version)
+    current = (fp.inputs_digest, fp.settings_digest, fp.puxti_version)
+    if None in parts or None in current:
+        return [COMBINED_CHANGE], False
+    found = []
+    if run.inputs_digest != fp.inputs_digest:
+        found.append("files changed since the last scan")
+    if run.settings_digest != fp.settings_digest:
+        found.append("connector settings changed since the last scan")
+    version_differs = run.puxti_version != fp.puxti_version
+    if version_differs:
+        found.append(f"scanned with puxti {run.puxti_version}, this is puxti {fp.puxti_version}")
+    if not found:
+        return [COMBINED_CHANGE], False
+    return found, version_differs and len(found) == 1
+
+
+def _shared_value(values: list[str | None]) -> str | None:
+    return values[0] if values and all(v == values[0] for v in values) else None
 
 
 async def check_staleness(
-    graph: GraphStore, fingerprints: Fingerprints, any_source: bool = False
+    graph: GraphStore,
+    fingerprints: Fingerprints,
+    any_source: bool = False,
+    shared: bool = False,
 ) -> Staleness:
     """Compare each connector's current fingerprint with its last completed scan.
     An empty graph is always stale.
@@ -141,12 +212,19 @@ async def check_staleness(
     By default a scan counts only when it read the same path (`scan
     --if-changed`). With `any_source`, the last scan of the connector's project
     from any checkout counts and only contents are compared: a shared graph
-    scanned in CI, or another worktree's scan, still matches identical files."""
+    scanned in CI, or another worktree's scan, still matches identical files.
+
+    With `shared`, a puxti version difference alone is a note, not a reason:
+    the shared graph is what CI's puxti extracted from the same files and
+    settings, and a scan from here is not the fix. `scan --if-changed` never
+    passes it, so an upgrade still rescans."""
     if not await graph.has_entities():
         return Staleness(stale=True, scanned_at=None, reasons=["the Knowledge Graph is empty"])
     if not fingerprints:
         return Staleness(stale=None, scanned_at=None)
     reasons: list[str] = []
+    notes: list[str] = []
+    runs: list[ScanRun] = []
     times: list[datetime] = []
     changed = unknown = False  # unknown: inputs that cannot be compared
     complete = True  # every connector has a scan time
@@ -169,16 +247,44 @@ async def check_staleness(
             complete = False
             continue
         times.append(run.scanned_at)
+        runs.append(run)
         if run.fingerprint != fp.digest:
-            # The fingerprint also covers connector settings and the puxti
-            # version, and a scan run does not record them apart (see #108).
-            reasons.append(
-                f"{connector.name}: changed since the last scan "
-                "(files, connector settings or puxti version)"
-            )
-            changed = True
+            found, version_only = _differences(run, fp)
+            lines = [f"{connector.name}: {d}" for d in found]
+            if shared and version_only:
+                notes.extend(lines)
+            else:
+                reasons.extend(lines)
+                changed = True
     return Staleness(
         stale=True if changed else (None if unknown else False),
         scanned_at=min(times) if complete else None,
         reasons=reasons,
+        notes=notes,
+        commit=_shared_value([r.git_commit for r in runs]) if complete else None,
+        branch=_shared_value([r.git_branch for r in runs]) if complete else None,
     )
+
+
+def workspace_base_branch(ws: WorkspaceConfig) -> str | None:
+    """The base branch .puxti.yml names, from its first configured connector;
+    None when none is configured."""
+    configured = ws.configured()
+    return configured[0][1].base_branch if configured else None
+
+
+def compare_base(status: Staleness, fingerprints: Fingerprints, base_branch: str | None) -> None:
+    """Fill `status.base_branch` and `status.base_moved`: whether the branch a
+    shared graph describes has moved past it in this checkout's last fetch.
+    The branch is the one the graph was scanned from, else `base_branch` (the
+    workspace's). Runs git, so call it off the event loop; never raises."""
+    branch = status.branch or base_branch
+    if not status.commit or not branch:
+        return
+    path = next((git_paths(c, fp)[0] for c, fp in fingerprints if fp is not None), None)
+    try:
+        status.base_moved = base_moved(status.commit, branch, path)
+    except Exception as exc:
+        logger.warning("Cannot compare the graph's commit with origin/%s: %s", branch, exc)
+        return
+    status.base_branch = branch

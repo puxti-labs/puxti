@@ -155,9 +155,12 @@ Expected output from `puxti health`:
 ```
 ✓ Knowledge Graph  (~/.puxti/graph.db)
 ✓ Knowledge Graph up to date  (scanned 2026-11-28 09:14 UTC)
+    • graph describes main@abc1234
 ✓ Anthropic API key
 ✓ dbt manifest
 ✓ GitHub write access — your-org/your-dbt-repo (dbt)
 ```
 
-When the configured connectors' files differ from the last scan, the second line is a warning instead, followed by the reason per connector (`dbt: changed since the last scan (files, connector settings or puxti version)`). For a local graph it says to run `puxti scan`. For a shared Postgres graph it says local changes are not in the graph, and does not suggest a scan, since a scan from a branch would write the branch into the team's graph. Only contents are compared, so a graph scanned in CI or another worktree is up to date when the files match. A stale graph does not fail `puxti health`; to fail CI on it, use `puxti scan --if-changed --dry-run`.
+When the configured connectors' files differ from the last scan, the second line is a warning instead, followed by the reason per connector: `dbt: files changed since the last scan`, `dbt: connector settings changed since the last scan`, or `dbt: scanned with puxti 0.21.0, this is puxti 0.22.0`. A scan recorded before these were kept apart shows `dbt: changed since the last scan (files, connector settings or puxti version)` until the next scan. For a local graph it says to run `puxti scan`. For a shared Postgres graph it does not suggest a scan, since a scan from a branch would write the branch into the team's graph, and a puxti version difference alone is a note, not a warning.
+
+The `graph describes main@abc1234` line names the git commit the graph was scanned from; it is left out when no commit was recorded (no git repository, or uncommitted changes to the scanned files at scan time). For a shared graph, health also compares that commit with `origin/<branch>` as last fetched: `origin/main has moved past the graph: CI has not rescanned`, or `the graph is at origin/main: any difference is in this checkout`. When it says the base moved, the warning line no longer claims the difference is local. Only contents are compared, so a graph scanned in CI or another worktree is up to date when the files match. A stale graph does not fail `puxti health`; to fail CI on it, use `puxti scan --if-changed --dry-run`.
