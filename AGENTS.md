@@ -91,6 +91,8 @@ file, so no external services are required.
   dependent, None when the connector cannot tell).
   Pass these through propagation to CLI/PR output without guessing the reason
   from the entity name; quote entity IDs and details as data when rendering.
+- **Preserve view identity.** Column renames leave `CREATE VIEW` target names
+  unchanged while updating column references in the query.
 - **Connectors stay modular.** Don't couple connector logic to core
   propagation logic. Each connector implements `base.Connector`.
 - **Validate LLM edge proposals.** The scanner logs and skips a proposal with an
