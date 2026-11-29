@@ -141,9 +141,11 @@ def read_target(target: Path, missing_hint: str) -> tuple[DbtFacts | None, list[
     return DbtFacts(manifest, catalog), findings
 
 
-def dbt_findings(specs: SpecSet, facts: DbtFacts) -> list[SpecError]:
-    """Every check of the specs against one dbt project's facts."""
-    return _DbtChecks(specs, facts).run()
+def dbt_findings(specs: SpecSet, facts: DbtFacts, base: DbtFacts | None = None) -> list[SpecError]:
+    """Every check of the specs against one dbt project's facts. With ``base`` (another
+    build, as `puxti impact --state` has), a column the YAML still declares but the
+    catalog lost since the base build is an error, not the stale-catalog warning."""
+    return _DbtChecks(specs, facts, base).run()
 
 
 def facts_problems(target: Path, facts: DbtFacts) -> list[SpecError]:
@@ -174,9 +176,10 @@ def display_path(path: Path) -> str:
 
 
 class _DbtChecks:
-    def __init__(self, specs: SpecSet, facts: DbtFacts) -> None:
+    def __init__(self, specs: SpecSet, facts: DbtFacts, base: DbtFacts | None = None) -> None:
         self.specs = specs
         self.facts = facts
+        self.base = base
         self.findings: list[SpecError] = []
         self._warned: set[tuple[Path, str]] = set()
         self._parsed: dict = {}  # field_line's per-run parse cache
@@ -255,7 +258,16 @@ class _DbtChecks:
                 f"columns of dbt model '{model}' are unknown, so they were not checked: " + reason,
             )
         elif columns.catalog is not None and name not in columns.catalog:
-            if name in columns.declared:
+            if name in columns.declared and self._in_base_catalog(model, name):
+                self._add(
+                    path,
+                    loc,
+                    f"column '{column}' is not in dbt model '{model}': catalog.json had it "
+                    "in the base build and no longer does, though the model's YAML still "
+                    "declares it",
+                    "error",
+                )
+            elif name in columns.declared:
                 self._add(
                     path,
                     loc,
@@ -273,6 +285,16 @@ class _DbtChecks:
                 "and there is no catalog.json entry to confirm it exists",
                 "warning",
             )
+
+    def _in_base_catalog(self, model: str, name: str) -> bool:
+        """Whether the base build's catalog has an entry for the model with this column."""
+        if self.base is None:
+            return False
+        node, _ = self.base.model(model)
+        if node is None:
+            return False
+        catalog = self.base.columns(node).catalog
+        return catalog is not None and name in catalog
 
     def _check_type(
         self,

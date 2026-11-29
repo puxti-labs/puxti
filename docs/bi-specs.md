@@ -179,6 +179,12 @@ Knowledge Graph.
   saved. Keep the base artifacts current, or a dataset on such a model is reported as affected
   on every pull request.
 
+A column the base catalog records for a model and the current catalog does not is removed, and
+the specs that read it are broken, even when the model's YAML still declares it. `puxti validate`
+sees one build only, so there it stays a warning (the catalog may be stale); `impact` has both
+catalogs as evidence. When either build has no catalog entry for the model, the YAML-declared
+column is not reported as broken.
+
 A check that already failed on the base is not reported as broken; `puxti validate` covers
 it. Broken assets exit 1; affected assets and warnings exit 0.
 

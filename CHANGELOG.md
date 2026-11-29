@@ -5,6 +5,7 @@
 ### Fixed
 
 - **`puxti impact --state` skipped datasets on a model that is new in the current build.** A pull request that added a model and a dataset reading it, or renamed a model and repointed the dataset at the new name, left the dataset, its charts and its dashboards out of the report, and the run passed silently. A model, seed or snapshot that exists only in the current build is now listed as `added` among the changed models, and the assets that read it, or sit downstream of it, are affected. ([#105](https://github.com/puxti-labs/puxti/issues/105))
+- **`puxti impact --state` reported a column removed from a model's SQL as affected when the model's YAML still declared it.** The changed-models line said the column was removed, yet the specs reading it passed with exit 0, because the check behind **broken** treated a YAML-declared column missing from `catalog.json` as a possibly stale catalog. When both builds have a catalog entry for the model and the base one has the column, the current catalog losing it is now an error, so those specs and the charts and dashboards on them are broken and the command exits 1. `puxti validate`, which sees one build, still warns. See [BI specs](docs/bi-specs.md#impact-of-a-dbt-change-in-ci). ([#104](https://github.com/puxti-labs/puxti/issues/104))
 
 ## [0.22.0] — 2026-11-28
 
