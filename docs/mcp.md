@@ -42,6 +42,20 @@ For a *proposed* metric (one created with `puxti define` but not yet bound to a 
 
 Run `puxti scan` in your dbt project first to populate the graph (see [Commands](commands.md#step-1--bootstrap-the-knowledge-graph)).
 
+### Staleness
+
+Every response from the five graph tools (all but `validate_bi_specs`) carries three fields, except an argument error (an unknown `type` for `search_entities`), which is answered without reading the graph:
+
+- `stale`: `true` when a connector's files differ from its last completed scan, when a connector of the project was never scanned, or when the graph is empty. `false` when everything matches. `null` when puxti cannot compare: no connector is configured (no `.puxti.yml` and no `DBT_PROJECT_DIR`), `.puxti.yml` cannot be read, or a connector's inputs cannot be read (a dbt manifest not built yet, for example).
+- `scanned_at`: when the graph was last scanned, as ISO 8601 UTC. With several connectors it is the oldest of their last completed scans. `null` when a connector has no scan to compare with.
+- `graph`: `"local"` for the SQLite graph, `"shared"` for a Postgres graph (`DATABASE_URL`).
+
+The comparison uses the hash `puxti scan --if-changed` records (see [Commands](commands.md#rescan-only-when-the-project-changed)): the dbt manifest and model SQL, `schema.prisma`, SQL view files, DAG files and BI spec files, plus connector settings and the puxti version. Only contents count, not where the scan ran: a graph scanned in CI or from another worktree matches a checkout with the same files. Per-machine values are left out of the hash: the checkout's path, a seed's `root_path`, and the dbt manifest's `user_id`, `env` and `dbt_version`. See [Known limitations](limitations.md#staleness-with-several-repositories-in-one-graph) for several repositories in one graph. A change to fingerprinted content (a model, column or source in `target/manifest.json`, a model's SQL, the other connectors' files), a change to `.puxti.yml` connector settings, or a puxti upgrade marks the graph stale until the next scan. A manifest that differs only in the per-machine values above does not.
+
+With a shared graph, `stale: true` on a feature branch is expected: the graph describes the reference (usually main, scanned by CI), and the branch's changes are not in it. The `puxti-analytics` skill tells the agent to say so and not to suggest `puxti scan`, which would write the branch into the shared graph. Keep the shared graph current from CI with `puxti scan --if-changed` on the main branch.
+
+The check runs on every call and reads every input file from the MCP server's working directory. On a small project that takes milliseconds; a 28 MB manifest with 3,000 models takes about half a second per call, and the cost grows with the manifest.
+
 ## Teach the agent to use the tools
 
 The tools give an agent *access* to the graph; they don't tell it *when* to consult the
@@ -61,5 +75,6 @@ The skill instructs the agent to check each entity's current definition and
 `definition_history` before trusting a model, honor the latest definition (a model whose
 SQL lags its definition is flagged as unreliable, not reported as fact), and end every
 metric answer with a provenance footer citing the definition version, who authored it,
-and when. It is puxti's small-scale version of the "skills" layer from Anthropic's
+and when. When a tool returns `"stale": true`, the agent tells the user the graph may not
+reflect their files, and suggests `puxti scan` only for a local graph. It is puxti's small-scale version of the "skills" layer from Anthropic's
 self-service analytics work.

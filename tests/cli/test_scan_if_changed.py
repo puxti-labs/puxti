@@ -230,7 +230,7 @@ def test_connector_config_change_triggers_rescan(tmp_path):
 def test_puxti_upgrade_triggers_rescan(tmp_path):
     h = Harness(tmp_path)
     h.invoke()
-    with patch("puxti.cli.scan.__version__", "99.0.0"):
+    with patch("puxti.core.staleness.__version__", "99.0.0"):
         h.invoke("--if-changed")
     assert h.scans == 2
 

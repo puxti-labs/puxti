@@ -378,3 +378,90 @@ def test_health_silent_for_unconfigured_prisma_and_sql_views():
 
     assert "Prisma" not in result.output
     assert "SQL views" not in result.output
+
+
+# ── Knowledge Graph freshness ─────────────────────────────────────────────────
+
+
+def _health_against_real_graph(tmp_path, edit_after_scan: bool, kind: str = "local",
+                               unbuilt: bool = False):
+    """Run `puxti health` on a real dbt project and a real SQLite graph that
+    holds the scan run a completed scan of that project would record."""
+    import asyncio
+    import json
+
+    from puxti.connectors.dbt import DbtConnector
+    from puxti.core.graph import SqliteKnowledgeGraph
+    from puxti.core.staleness import fingerprint_all
+    from puxti.models import Entity, EntityType, ScanRun
+    from tests.core.test_staleness import MANIFEST, _dbt_project
+
+    project = _dbt_project(tmp_path)
+    db_path = tmp_path / "graph.db"
+
+    async def seed():
+        graph = SqliteKnowledgeGraph(db_path)
+        await graph.connect()
+        await graph.upsert_entity(Entity(
+            id="model.shop.orders", name="orders", type=EntityType.MODEL,
+            source_connector="dbt", project="shop",
+        ))
+        [(connector, fp)] = fingerprint_all([DbtConnector({"project_dir": str(project)})])
+        await graph.record_scan_run(ScanRun(
+            connector="dbt", source=fp.source, project="shop", fingerprint=fp.digest,
+        ))
+        await graph.close()
+
+    asyncio.run(seed())
+    if unbuilt:
+        (project / "target" / "manifest.json").unlink()
+    if edit_after_scan:
+        (project / "target" / "manifest.json").write_text(json.dumps({**MANIFEST, "sources": {
+            "source.shop.raw.orders": {"resource_type": "source", "name": "orders"},
+        }}))
+
+    with (
+        patch("puxti.cli.health.settings") as mock_settings,
+        patch("puxti.core.graph.DEFAULT_DB_PATH", db_path),
+        patch("puxti.core.graph.KnowledgeGraph", side_effect=lambda: SqliteKnowledgeGraph(db_path)),
+        patch("puxti.cli.health.get_backend", return_value=_make_ok_backend()),
+        patch("puxti.cli.health.graph_kind", return_value=kind),
+    ):
+        mock_settings.dbt_project_dir = str(project)
+        mock_settings.database_url = ""
+        return runner.invoke(app, ["health"])
+
+
+def test_health_reports_an_up_to_date_graph(tmp_path):
+    result = _health_against_real_graph(tmp_path, edit_after_scan=False)
+    assert result.exit_code == 0, result.output
+    assert "Knowledge Graph up to date" in plain(result.output)
+    assert "scanned " in plain(result.output)
+
+
+def test_health_warns_on_a_stale_graph_without_failing(tmp_path):
+    result = _health_against_real_graph(tmp_path, edit_after_scan=True)
+    out = plain(result.output)
+    # A warning only: CI gates on staleness with `scan --if-changed --dry-run`.
+    assert result.exit_code == 0, out
+    assert "Knowledge Graph stale: run puxti scan" in out
+    assert "dbt: changed since the last scan" in out
+
+
+def test_health_never_suggests_a_scan_into_a_shared_graph(tmp_path):
+    # A branch that differs from the team's graph is expected, and a scan from
+    # it would write the branch into the shared reference.
+    result = _health_against_real_graph(tmp_path, edit_after_scan=True, kind="shared")
+    out = plain(result.output)
+    assert result.exit_code == 0, out
+    assert "Knowledge Graph (shared) differs from these files" in out
+    assert "puxti scan" not in out
+    assert "dbt: changed since the last scan" in out
+
+
+def test_health_says_when_it_cannot_compare(tmp_path):
+    result = _health_against_real_graph(tmp_path, edit_after_scan=False, unbuilt=True)
+    out = plain(result.output)
+    assert "Knowledge Graph freshness: cannot compare" in out
+    assert "dbt: inputs cannot be fingerprinted" in out
+    assert "up to date" not in out

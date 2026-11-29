@@ -679,7 +679,8 @@ The Knowledge Graph keeps a record of what changed and why:
   which edges were kept, updated or removed.
 - **Scan runs** record each completed `scan`: per connector, where its inputs
   live and a hash of their contents. `scan --if-changed` compares against the
-  latest one.
+  latest one, and so do the MCP tools (`stale`, `scanned_at`) and `health`,
+  through `core/staleness.py`.
 
 Each generated PR carries the change ID, so a PR traces back to its change
 event. There is no separate log of PRs opened or merged; GitHub holds that.

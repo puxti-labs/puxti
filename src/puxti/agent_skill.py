@@ -36,8 +36,26 @@ You have six read-only puxti MCP tools:
 definition has changed, its semantic edges, and what depends on it — never the model's
 query. The model's SQL lives in the dbt project files in this repo; read it there. Trust
 is a comparison *you* make: the definition puxti holds versus what the SQL actually
-computes. Puxti never flags staleness for you — it hands you the current meaning to check
-the SQL against.
+computes.
+
+**Check `stale` and `graph` on every response.** Each graph tool's response carries
+`scanned_at` (when the graph was last scanned), `stale` and `graph`; only an argument
+error (such as an unknown `type`) leaves them out.
+
+- `"stale": true` means the graph may be out of date for this project: its files differ
+  from the last scan, part of the project was never scanned, or the graph is empty. Do
+  not claim which; say the answer may not reflect the current files, and name
+  `scanned_at` when it is not null.
+  - With `"graph": "local"`, suggest the user run `puxti scan` to refresh it.
+  - With `"graph": "shared"`, the graph is the team's reference, refreshed by CI from the
+    main branch, and may not include the user's branch or uncommitted changes. Do
+    **not** suggest `puxti scan`: a scan from a branch would write the branch into the
+    shared graph. Suggest asking whoever maintains the shared graph instead.
+- `"stale": null` means puxti could not compare (for example, the dbt manifest is not
+  built). Do not suggest a scan for it.
+
+`stale` covers the graph only. A model whose SQL lags its own definition is a separate
+check that you make (step 4 below).
 
 ## When to use this skill
 
@@ -70,9 +88,15 @@ the SQL against.
 5. For "what breaks if I change X" use `impact_of_change`; for "who reads X" use `consumers`.
 
 If a tool returns `{"error": "… not found"}`, look the entity up with `search_entities`
-instead of retrying a guessed ID. If the search finds nothing either, the graph is not
-populated for that entity — say so and ask the user to run `puxti scan`, rather than
-guessing an answer.
+instead of retrying a guessed ID. If the search finds nothing either, the graph does not
+hold that entity. Say so rather than guessing an answer, and check `graph` and `stale`:
+
+- `"graph": "local"` with `"stale": true`: the entity may be newer than the last scan,
+  so ask the user to run `puxti scan`.
+- `"graph": "local"` with `"stale": false` or `null`: do not suggest a scan. When
+  `false`, the graph matches the files, so the entity does not exist under that name.
+- `"graph": "shared"`: the entity may exist only on the user's branch. Say that and do
+  not suggest a scan.
 
 ## Answer honestly
 
@@ -95,6 +119,9 @@ where `<trust>` is one of:
 - `current` — the model's SQL matches the latest definition; trust the number.
 - `stale: <reason>` — a newer definition exists that the model's SQL does not reflect;
   treat the number as unreliable and explain why.
+- `graph stale` — a tool returned `"stale": true`; add it to whichever trust value
+  applies, e.g. `current · graph stale since <scanned_at>` (or `· graph stale` when
+  `scanned_at` is null, adding `· shared graph` when `graph` is `"shared"`).
 - `proposed` — the entity is a proposed metric (`"bound": false`), defined ahead of any
   model that implements it; report it as intent, not a value.
 

@@ -154,7 +154,10 @@ Expected output from `puxti health`:
 
 ```
 ✓ Knowledge Graph  (~/.puxti/graph.db)
+✓ Knowledge Graph up to date  (scanned 2026-11-28 09:14 UTC)
 ✓ Anthropic API key
 ✓ dbt manifest
 ✓ GitHub write access — your-org/your-dbt-repo (dbt)
 ```
+
+When the configured connectors' files differ from the last scan, the second line is a warning instead, followed by the reason per connector (`dbt: changed since the last scan (files, connector settings or puxti version)`). For a local graph it says to run `puxti scan`. For a shared Postgres graph it says local changes are not in the graph, and does not suggest a scan, since a scan from a branch would write the branch into the team's graph. Only contents are compared, so a graph scanned in CI or another worktree is up to date when the files match. A stale graph does not fail `puxti health`; to fail CI on it, use `puxti scan --if-changed --dry-run`.

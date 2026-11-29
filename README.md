@@ -51,7 +51,7 @@ Puxti runs fully locally. No data or metadata leaves your machine except the cal
 ```bash
 pip install puxti
 export ANTHROPIC_API_KEY=sk-ant-... GITHUB_TOKEN=ghp_... DBT_PROJECT_DIR=./dbt   # or put them in a .env file
-puxti health              # verify the key, the manifest and GitHub access
+puxti health              # verify the key, the manifest, GitHub access and graph freshness
 puxti scan                # build the Knowledge Graph; nothing is written without your confirmation
 puxti impact model.jaffle_shop.orders   # what depends on orders, no LLM call
 ```
@@ -80,7 +80,7 @@ Keep BI datasets, charts and dashboards as short YAML specs next to your dbt pro
 | `puxti link` | Declare a cross-system edge, such as an Airflow task feeding a dbt source |
 | `puxti describe` / `puxti graph` | Inspect the graph in the terminal or as an HTML page |
 | `puxti mcp serve` / `puxti mcp init` | Serve the graph to coding agents and teach them to use it |
-| `puxti config` / `puxti health` | Show resolved config and check connectivity |
+| `puxti config` / `puxti health` | Show resolved config; check connectivity and whether the graph matches your files |
 | `puxti purge` | Remove a project or the whole graph |
 | `puxti telemetry` | Turn anonymous usage telemetry on or off, or show its state |
 

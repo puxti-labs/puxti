@@ -40,6 +40,15 @@ _VOLATILE_METADATA_KEYS = (
     "invocation_id",
     "invocation_started_at",
     "run_started_at",
+    # Per machine, not project content: the anonymous tracking id from
+    # ~/.dbt/.user.yml (new on every fresh CI runner), its opt-in flag, the
+    # DBT_ENV_CUSTOM_ENV_* variables, and the dbt release. Two checkouts of the
+    # same files must hash the same; what a dbt release parses differently
+    # still shows in the nodes.
+    "user_id",
+    "send_anonymous_usage_stats",
+    "env",
+    "dbt_version",
 )
 
 # Resource fields `dbt compile` adds and `dbt parse` does not. They derive from
@@ -55,10 +64,17 @@ _COMPILE_ONLY_KEYS = frozenset(
     }
 )
 
+# Where the checkout lives on this machine (a seed's absolute `root_path`), not
+# project content: two checkouts of the same files must hash the same, so a
+# graph scanned in CI matches a developer's identical checkout.
+_LOCATION_KEYS = frozenset({"root_path"})
+
+_UNHASHED_RESOURCE_KEYS = _COMPILE_ONLY_KEYS | _LOCATION_KEYS
+
 
 def _stable_manifest(manifest: dict) -> dict:
     """The manifest minus per-invocation noise: metadata run fields, and each
-    resource's top-level `created_at` and compile output. Only resource-level
+    resource's top-level `created_at`, compile output and checkout location. Only resource-level
     keys are dropped; a column or config key of that name is project content
     and stays."""
     stable = dict(manifest)
@@ -71,10 +87,10 @@ def _stable_manifest(manifest: dict) -> dict:
         cleaned: dict = {}
         for rid, resource in collection.items():
             if isinstance(resource, dict):
-                resource = {k: v for k, v in resource.items() if k not in _COMPILE_ONLY_KEYS}
+                resource = {k: v for k, v in resource.items() if k not in _UNHASHED_RESOURCE_KEYS}
             elif isinstance(resource, list):  # `disabled`: id → list of resources
                 resource = [
-                    {k: v for k, v in r.items() if k not in _COMPILE_ONLY_KEYS}
+                    {k: v for k, v in r.items() if k not in _UNHASHED_RESOURCE_KEYS}
                     if isinstance(r, dict)
                     else r
                     for r in resource

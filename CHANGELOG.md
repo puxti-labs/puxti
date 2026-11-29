@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **MCP tools and `puxti health` report whether the Knowledge Graph is stale.** Every response from the five graph tools (`search_entities`, `impact_of_change`, `consumers`, `definition_history`, `describe_entity`) now carries (except an argument error, such as an unknown `type` for `search_entities`, which is answered without reading the graph) `scanned_at`, the last completed scan (the oldest across connectors); `stale`, true when a connector's files differ from that scan; and `graph`, `"local"` (SQLite) or `"shared"` (Postgres). It compares the hash `scan --if-changed` records, so a change to fingerprinted content, such as a model edit in `target/manifest.json`, flips it, but only contents count: a graph scanned in CI or another worktree matches identical files. `stale` is null when puxti cannot compare, such as a manifest not built yet. `puxti health` prints whether the graph is up to date, and warns with a reason per connector when it is not, without failing. The `puxti-analytics` skill tells the agent to say when an answer may not reflect the user's files, and to suggest `puxti scan` only for a local graph: on a shared graph, a scan from a branch would overwrite the team's reference. Rerun `puxti mcp init --force` to pick it up. The fingerprint now leaves out per-machine values (the checkout path, a seed's `root_path`, the manifest's `user_id`, `env` and `dbt_version`), so the first `scan --if-changed` after upgrading rescans once. See [MCP](docs/mcp.md#staleness). ([#43](https://github.com/puxti-labs/puxti/issues/43))
+
 ### Fixed
 
 - **`puxti impact --state` skipped datasets on a model that is new in the current build.** A pull request that added a model and a dataset reading it, or renamed a model and repointed the dataset at the new name, left the dataset, its charts and its dashboards out of the report, and the run passed silently. A model, seed or snapshot that exists only in the current build is now listed as `added` among the changed models, and the assets that read it, or sit downstream of it, are affected. ([#105](https://github.com/puxti-labs/puxti/issues/105))
