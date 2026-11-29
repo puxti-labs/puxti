@@ -495,7 +495,11 @@ async def _scanned_workspace(tmp_path, monkeypatch, scanned_from=None):
 
 async def _every_tool_response():
     from puxti.mcp_server import (
-        consumers, definition_history, describe_entity, impact_of_change, search_entities,
+        consumers,
+        definition_history,
+        describe_entity,
+        impact_of_change,
+        search_entities,
     )
 
     eid = "model.shop.orders"
