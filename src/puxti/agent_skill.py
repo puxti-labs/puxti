@@ -89,9 +89,14 @@ check that you make (step 4 below).
 
 If a tool returns `{"error": "… not found"}`, look the entity up with `search_entities`
 instead of retrying a guessed ID. If the search finds nothing either, the graph does not
-hold that entity. Say so rather than guessing an answer, and check `graph`: on a
-`"local"` graph, ask the user to run `puxti scan`; on a `"shared"` graph, the entity may
-exist only on the user's branch, so say that and do not suggest a scan.
+hold that entity. Say so rather than guessing an answer, and check `graph` and `stale`:
+
+- `"graph": "local"` with `"stale": true`: the entity may be newer than the last scan,
+  so ask the user to run `puxti scan`.
+- `"graph": "local"` with `"stale": false` or `null`: do not suggest a scan. When
+  `false`, the graph matches the files, so the entity does not exist under that name.
+- `"graph": "shared"`: the entity may exist only on the user's branch. Say that and do
+  not suggest a scan.
 
 ## Answer honestly
 
