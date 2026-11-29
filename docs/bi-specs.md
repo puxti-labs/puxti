@@ -167,10 +167,17 @@ Knowledge Graph.
   current build: a removed model, column or dbt metric, or a column whose new type no longer fits
   (`sum` on text, a grain on a non-date). Charts on a broken dataset and dashboards holding a
   broken chart are broken too.
-- **affected**: a dataset whose model changed (removed, SQL changed, a column removed or retyped,
-  or its `depends_on` changed, as when an unpinned `ref()` follows a new latest version), sits
-  downstream of a changed model, seed or snapshot, or now resolves to a different node (a new
-  latest version), and the charts and dashboards built on it, while every reference still works.
+- **affected**: a dataset whose model changed (removed, added, SQL changed, a column removed or
+  retyped, or its `depends_on` changed, as when an unpinned `ref()` follows a new latest version),
+  sits downstream of a changed model, seed or snapshot, or now resolves to a different node (a
+  new latest version), and the charts and dashboards built on it, while every reference still works.
+  A model, seed or snapshot that exists only in the current build (new in the pull request, or
+  the new name of a renamed model) is reported as added, so a dataset that reads it, or sits
+  downstream of it, is affected: prod has never served that data. Every node missing from the
+  base counts, including models from a dbt package the pull request adds or upgrades, models
+  enabled only under the CI target, and models merged to main after the base artifacts were
+  saved. Keep the base artifacts current, or a dataset on such a model is reported as affected
+  on every pull request.
 
 A column the base catalog records for a model and the current catalog does not is removed, and
 the specs that read it are broken, even when the model's YAML still declares it. `puxti validate`
@@ -178,8 +185,8 @@ sees one build only, so there it stays a warning (the catalog may be stale); `im
 catalogs as evidence. When either build has no catalog entry for the model, the YAML-declared
 column is not reported as broken.
 
-A spec that was already broken on the base is not reported; `puxti validate` covers it. Broken
-assets exit 1; affected assets and warnings exit 0.
+A check that already failed on the base is not reported as broken; `puxti validate` covers
+it. Broken assets exit 1; affected assets and warnings exit 0.
 
 Columns are compared from the same source on both sides: the catalog when both builds have an
 entry for the model, else the columns its YAML declares. When neither is available for an
