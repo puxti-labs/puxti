@@ -21,6 +21,7 @@ from puxti.core.git_state import (
     GitCheckout,
     base_moved,
     checkout_commit,
+    head,
     valid_branch,
     valid_commit,
 )
@@ -128,14 +129,40 @@ def git_paths(connector: BaseConnector, fp: SourceFingerprint) -> list[str]:
     return [str(project_dir), fp.source] if project_dir else [fp.source]
 
 
-def scan_checkout(connector: BaseConnector, fp: SourceFingerprint) -> GitCheckout | None:
-    """The commit a scan of `connector` reads, for its scan run; None outside a
-    repository or with uncommitted changes to its inputs. Never raises."""
+def checkout_head(connector: BaseConnector) -> tuple[str | None, str | None] | None:
+    """HEAD's commit and branch where `connector` reads, taken before it is
+    fingerprinted so `scan_checkout` can tell the checkout did not change
+    meanwhile. None when that cannot be read. Never raises."""
+    root = connector.config.get("project_dir") or connector.config.get("dags_dir")
+    if not root:
+        return None
     try:
-        return checkout_commit(git_paths(connector, fp))
+        return head(root)
+    except Exception as exc:
+        logger.warning("Cannot read the git HEAD for %s: %s", connector.name, exc)
+        return None
+
+
+def scan_checkout(
+    connector: BaseConnector,
+    fp: SourceFingerprint,
+    before: tuple[str | None, str | None] | None,
+) -> GitCheckout | None:
+    """The commit a scan of `connector` reads, for its scan run; None outside a
+    repository, with uncommitted changes to its inputs, or when HEAD moved
+    since `before` (from `checkout_head`), as a branch switch, pull or reset
+    by another process while the inputs were fingerprinted would make it.
+    Never raises."""
+    try:
+        checkout = checkout_commit(git_paths(connector, fp))
     except Exception as exc:
         logger.warning("Cannot read the git commit for %s: %s", connector.name, exc)
         return None
+    if checkout is None or before is None:
+        return None
+    if before[0] != checkout.commit or valid_branch(before[1]) != checkout.branch:
+        return None
+    return checkout
 
 
 def graph_kind(graph: GraphStore) -> str:

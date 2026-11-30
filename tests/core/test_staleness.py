@@ -456,15 +456,37 @@ def test_compare_base_drops_an_invalid_workspace_branch(tmp_path):
 
 
 def test_scan_checkout_covers_the_dbt_project_not_just_the_manifest(tmp_path):
-    from puxti.core.staleness import scan_checkout
+    from puxti.core.staleness import checkout_head, scan_checkout
     from tests.core.test_git_state import init_repo
 
     repo = tmp_path / "repo"
     project = _dbt_project(repo)
     (repo / ".gitignore").write_text("shop/target/\n")
     init_repo(repo)
-    [(connector, fp)] = fingerprint_all([DbtConnector({"project_dir": str(project)})])
-    assert scan_checkout(connector, fp) is not None
+    connector = DbtConnector({"project_dir": str(project)})
+    before = checkout_head(connector)
+    [(connector, fp)] = fingerprint_all([connector])
+    assert scan_checkout(connector, fp, before) is not None
     # The manifest is ignored build output, but the model file is an input.
     (project / "models" / "orders.sql").write_text("select 2 as order_id")
-    assert scan_checkout(connector, fp) is None
+    assert scan_checkout(connector, fp, before) is None
+
+
+def test_scan_checkout_is_none_when_head_moved_after_the_before_read(tmp_path):
+    from puxti.core.staleness import checkout_head, scan_checkout
+    from tests.core.test_git_state import commit_all, git, init_repo
+
+    repo = tmp_path / "repo"
+    project = _dbt_project(repo)
+    (repo / ".gitignore").write_text("shop/target/\n")
+    init_repo(repo)
+    connector = DbtConnector({"project_dir": str(project)})
+    before = checkout_head(connector)
+    [(connector, fp)] = fingerprint_all([connector])
+    # Another process switches branch and commits; the tree is clean again.
+    git(repo, "checkout", "-q", "-b", "feature")
+    (project / "models" / "orders.sql").write_text("select 2 as order_id")
+    commit_all(repo)
+    assert scan_checkout(connector, fp, before) is None
+    # Without a before read, nothing is recorded either.
+    assert scan_checkout(connector, fp, None) is None

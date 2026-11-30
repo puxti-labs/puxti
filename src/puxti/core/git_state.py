@@ -121,6 +121,16 @@ def _head(cwd: Path) -> tuple[str | None, str | None]:
     )
 
 
+def head(path: str | Path) -> tuple[str | None, str | None] | None:
+    """HEAD's commit and branch in the repository holding `path`; None when
+    `path` is not a directory or file that exists."""
+    try:
+        cwd = _directory(Path(path).resolve())
+    except (OSError, RuntimeError):
+        return None
+    return None if cwd is None else _head(cwd)
+
+
 def base_moved(commit: str | None, branch: str | None, path: str | Path | None) -> bool | None:
     """Whether `origin/<branch>`, as last fetched into the repository holding
     `path`, has moved past `commit`. True when `commit` is a strict ancestor

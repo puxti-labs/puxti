@@ -17,6 +17,7 @@ from puxti.core.scanner import SemanticScanner
 from puxti.core.staleness import (
     Fingerprints,
     check_staleness,
+    checkout_head,
     connector_project,
     fingerprint_all,
     scan_checkout,
@@ -169,11 +170,13 @@ async def _run_scan(
     # Fingerprinted before scanning, so an edit made mid-scan reads as a change
     # on the next --if-changed run instead of being recorded as scanned.
     # A plain dry run neither checks nor records, so it skips the hashing.
+    # The checkout is read before and after the fingerprints, and recorded
+    # only when HEAD did not move between: the commit then describes the
+    # files that were fingerprinted.
+    heads = {} if dry_run else {c.name: checkout_head(c) for c in connectors}
     fingerprints = fingerprint_all(connectors) if if_changed or not dry_run else []
-    # Read in the same step as the fingerprints, with nothing awaited between,
-    # so the recorded commit describes the files that were fingerprinted.
     checkouts = {} if dry_run else {
-        c.name: scan_checkout(c, fp) for c, fp in fingerprints if fp is not None
+        c.name: scan_checkout(c, fp, heads[c.name]) for c, fp in fingerprints if fp is not None
     }
 
     rescan_needed = False

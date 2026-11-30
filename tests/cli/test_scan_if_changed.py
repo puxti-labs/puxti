@@ -396,3 +396,23 @@ def test_a_git_failure_never_breaks_a_scan(tmp_path):
     assert result.exit_code == 0, result.output
     assert h.scans == 1
     assert _last_run(h).git_commit is None
+
+
+def test_a_branch_switch_during_fingerprinting_records_no_commit(tmp_path):
+    from puxti.core.staleness import fingerprint_all
+    from tests.core.test_git_state import commit_all, git
+
+    h, _ = _git_harness(tmp_path)
+
+    def then_switch(connectors):
+        fingerprints = fingerprint_all(connectors)
+        root = tmp_path / "repo"
+        git(root, "checkout", "-q", "-b", "feature")
+        (h.project / "models" / "orders.sql").write_text("select 2 as order_id")
+        commit_all(root)
+        return fingerprints
+
+    with patch("puxti.cli.scan.fingerprint_all", side_effect=then_switch):
+        assert h.invoke().exit_code == 0
+    run = _last_run(h)
+    assert (run.git_commit, run.git_branch) == (None, None)
