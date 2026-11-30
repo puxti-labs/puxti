@@ -68,3 +68,43 @@ jobs:
           uv pip install --python /tmp/clean --find-links dist dist/puxti-[0-9]*.whl
           /tmp/clean/bin/python -c "import importlib, pkgutil, puxti; [importlib.import_module(m.name) for m in pkgutil.walk_packages(puxti.__path__, 'puxti.') if m.name != 'puxti.__main__']"
           /tmp/clean/bin/puxti --help > /dev/null
+
+  # What a pull request did to the architecture, graded by enola against the
+  # base branch. Only exact structural findings are policy: a new import cycle,
+  # or a database query inside a loop. Report only (--warn-only) until we have
+  # seen how often it speaks; drop that flag to make it block.
+  architecture:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ENOLA_VERSION: "0.5.4"
+      ENOLA_SHA256: "20d53da5faab989622d1de5695c2706dc99122463a37aed376d057f1ca616a31"
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # A release binary pinned by version and checksum. The PyPI package named
+      # enola is an unrelated project: never pip install it.
+      - name: Install enola
+        run: |
+          curl -fsSL -o /tmp/enola.tar.gz "https://github.com/enola-labs/enola/releases/download/v${ENOLA_VERSION}/enola-${ENOLA_VERSION}-linux-amd64.tar.gz"
+          echo "${ENOLA_SHA256}  /tmp/enola.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/enola && tar -xzf /tmp/enola.tar.gz -C /tmp/enola
+          install -m 0755 "/tmp/enola/enola-${ENOLA_VERSION}-linux-amd64" /usr/local/bin/enola
+          enola --version
+
+      - name: Pin the baseline at the merge base
+        run: |
+          git checkout -q --detach "$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          enola --generate > /dev/null
+          enola baseline pin
+          git checkout -q --detach "$HEAD_SHA"
+
+      - name: Grade the change
+        run: enola check --fail-on=cycles,query-loops --warn-only
