@@ -77,6 +77,11 @@ src/puxti/
 - **No drive-by refactors.** A bug fix is a bug fix; keep unrelated cleanups
   for their own PR so review stays easy.
 - **No new lint findings**: `uv run ruff check src/ packages/` should not get worse.
+- **No new import cycle or query in a loop.** The `architecture` CI job grades
+  each PR with [enola](https://github.com/enola-labs/enola) against its base
+  branch and reports a new import cycle or a database query inside a loop. It
+  reports only for now. Other findings it lists (hotspots, performance) are
+  for the reviewer to judge.
 
 Deeper conventions (layering, error handling, tunables policy, security
 checklist) live in [AGENTS.md](AGENTS.md) — written for AI coding agents,
