@@ -13,15 +13,15 @@ import pytest
 from puxti.cli import app
 from puxti.connectors.airflow import AirflowConnector
 from puxti.connectors.dbt import DbtConnector
+from puxti.core.git_state import git_env
 from puxti.core.graph_postgres import PostgresKnowledgeGraph
 from tests.cli._helpers import plain, runner
 from tests.cli.test_scan_if_changed import Harness
 
 
 def git(cwd, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
     return subprocess.run(
-        ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+        ["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True, text=True
     ).stdout.strip()
 
 

@@ -9,6 +9,7 @@ not a repository, a timeout) reads as "unknown", so a scan, an MCP call or
 from __future__ import annotations
 
 import logging
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -41,6 +42,46 @@ def valid_branch(branch: str | None) -> str | None:
     return branch
 
 
+# Variables that tie git to one particular repository: `git rev-parse
+# --local-env-vars`, which git itself clears before it enters a submodule.
+# Git sets GIT_DIR when it runs a hook, and `git -c` passes its settings on
+# through GIT_CONFIG_PARAMETERS, so `puxti scan` run from a hook would
+# otherwise read the hook's repository instead of the project's.
+GIT_LOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    }
+)
+# The GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n> pairs GIT_CONFIG_COUNT counts.
+_GIT_CONFIG_PAIR_RE = re.compile(r"GIT_CONFIG_(KEY|VALUE)_\d+")
+
+
+def git_env() -> dict[str, str]:
+    """The current environment without the variables that tie git to one
+    repository, so git run in a directory reads the repository holding that
+    directory, whatever repository a calling hook or `git -c` pointed at."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k not in GIT_LOCATION_VARS and not _GIT_CONFIG_PAIR_RE.fullmatch(k)
+    }
+
+
 @dataclass(frozen=True)
 class GitCheckout:
     commit: str
@@ -51,6 +92,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
             ["git", "--no-optional-locks", "-C", str(cwd), *args],
+            env=git_env(),
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,

@@ -73,6 +73,8 @@ A changed project still stops at the usual confirmation prompts. Run the scan fr
 dbt parse --project-dir path/to/dbt --quiet && puxti scan --if-changed
 ```
 
+puxti runs git against the repository holding each project directory, whatever repository the hook was started for: it ignores `GIT_DIR`, `GIT_WORK_TREE`, `git -c` settings and the other variables git sets for a hook. A project whose git directory lives elsewhere, reached only through `GIT_DIR`, records no commit for its scans.
+
 With a shared Postgres graph, this hook only rescans on the base branch. On a feature branch with changes it exits 1, since a scan from there would write the branch into the team's graph. See [Scanning a shared graph](#scanning-a-shared-graph).
 
 In CI, where nobody can answer the prompts, use `--dry-run` as a staleness check. It exits 0 when the Knowledge Graph is up to date, 3 when a rescan is needed (after printing the cost estimate), and 1 on an error. It needs the same `DATABASE_URL` as the graph it checks, and only reads it: the check creates no file, table or migration, so a read-only database role works.

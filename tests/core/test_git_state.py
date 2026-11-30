@@ -1,19 +1,31 @@
 """git_state: the commit a scan read and whether origin/<branch> moved past it,
 against real git repositories in tmp_path."""
 
+import os
 import subprocess
 from unittest.mock import patch
 
 import pytest
 
-from puxti.core.git_state import base_moved, checkout_commit, valid_branch, valid_commit
+from puxti.core.git_state import (
+    base_moved,
+    checkout_commit,
+    git_env,
+    head,
+    valid_branch,
+    valid_commit,
+)
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
 
 
 def git(repo, *args: str) -> str:
     return subprocess.run(
-        [*_GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True
+        [*_GIT, "-C", str(repo), *args],
+        env=git_env(),  # run from a git hook, it must not touch the hook's repository
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
@@ -209,3 +221,69 @@ def test_a_checkout_during_the_status_check_records_nothing(repo):
 
     with patch("puxti.core.git_state.subprocess.run", side_effect=switch_after_status):
         assert checkout_commit([repo / "shop"]) is None
+
+
+@pytest.fixture
+def hook_repo(tmp_path, repo):
+    """`repo` on feat/x with origin/feat/x fetched, and another repository on
+    main, whose hook the calls below run from."""
+    git(repo, "checkout", "-q", "-b", "feat/x")
+    commit_all(repo, "on feat/x")
+    git(repo, "remote", "add", "origin", str(repo))
+    git(repo, "fetch", "-q", "origin")
+    other = tmp_path / "hook"
+    init_repo(other)
+    return other
+
+
+def assert_reads_project(repo):
+    commit = git(repo, "rev-parse", "HEAD")
+    assert head(repo / "shop") == (commit, "feat/x")
+    checkout = checkout_commit([repo / "shop"])
+    assert checkout is not None
+    assert (checkout.commit, checkout.branch) == (commit, "feat/x")
+    assert base_moved(commit, "feat/x", repo / "shop") is False
+
+
+def test_reads_the_project_repository_when_git_dir_names_another(hook_repo, repo, monkeypatch):
+    """git sets GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE for some hooks."""
+    monkeypatch.setenv("GIT_DIR", str(hook_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(hook_repo))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(hook_repo / ".git" / "index"))
+    assert_reads_project(repo)
+
+
+def test_reads_the_project_repository_from_a_hook_with_a_relative_git_dir(
+    hook_repo, repo, monkeypatch
+):
+    """A post-merge hook runs at the top of its work tree with GIT_DIR=.git."""
+    monkeypatch.chdir(hook_repo)
+    monkeypatch.setenv("GIT_DIR", ".git")
+    assert_reads_project(repo)
+
+
+def test_base_moved_ignores_a_shallow_file_meant_for_another_repository(
+    tmp_path, repo, monkeypatch
+):
+    """GIT_SHALLOW_FILE belongs to the repository that set it. Read in the
+    project, it would cut history and hide that origin/main moved past the
+    scanned commit."""
+    scanned = git(repo, "rev-parse", "HEAD")
+    moved = commit_all(repo, "after the scan")
+    git(repo, "remote", "add", "origin", str(repo))
+    git(repo, "fetch", "-q", "origin")
+    shallow = tmp_path / "shallow"
+    shallow.write_text(moved + "\n")
+    monkeypatch.setenv("GIT_SHALLOW_FILE", str(shallow))
+    assert base_moved(scanned, "main", repo / "shop") is True
+
+
+def test_git_env_keeps_unrelated_variables(monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
+    monkeypatch.setenv("GIT_CONFIG_KEY_3", "core.worktree")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_KEYS", "kept")
+    env = git_env()
+    assert "GIT_DIR" not in env and "GIT_CONFIG_KEY_3" not in env
+    assert env["GIT_CONFIG_GLOBAL"] == "/dev/null" and env["GIT_CONFIG_KEYS"] == "kept"
+    assert env["PATH"] == os.environ["PATH"]
