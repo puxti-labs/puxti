@@ -14,6 +14,8 @@ A scan recorded by an earlier puxti version kept no separate settings hash or ve
 
 A scan records the commit HEAD points at, and only when the scanned inputs match it. For dbt that is the whole project folder, since the manifest in `target/` is usually ignored by git. puxti does not check that `target/manifest.json` was built from that commit: a manifest left over from another branch is recorded under the current commit. Run `dbt parse` (or your build) before `puxti scan` in CI.
 
+The scan reads HEAD before and after it fingerprints the inputs, and records no commit when HEAD moved in between. A checkout that leaves and returns to the same commit and branch during that time (another process switching branches twice within seconds) is not detected, and the scan records that commit for inputs read from the other branch. The fingerprint still describes the files the scan read, so the next `scan --if-changed` rescans.
+
 `base_moved` reads `origin/<branch>` as last fetched in the checkout where the MCP server or `puxti health` runs; puxti never fetches. Only a remote named `origin` is compared.
 
 ## Column renames and Jinja
