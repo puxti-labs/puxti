@@ -164,7 +164,7 @@ def test_values_from_the_graph_are_validated_before_git_sees_them(repo, commit, 
 
 
 @pytest.mark.parametrize(
-    "branch", ["main", "feat/scan-run-commit", "release-1.2", "user/x_y.z"]
+    "branch", ["main", "feat/scan-run-commit", "release-1.2", "user/x_y.z", "feature+metrics"]
 )
 def test_plain_branch_names_are_valid(branch):
     assert valid_branch(branch) == branch
@@ -194,3 +194,18 @@ def test_a_branch_name_outside_the_plain_set_records_the_commit_only(repo):
     assert checkout is not None
     assert checkout.commit == git(repo, "rev-parse", "HEAD")
     assert checkout.branch is None
+
+
+def test_a_checkout_during_the_status_check_records_nothing(repo):
+    real = subprocess.run
+
+    def switch_after_status(args, **kwargs):
+        result = real(args, **kwargs)
+        if "status" in args:
+            (repo / "README.md").write_text("other branch")
+            git(repo, "checkout", "-q", "-b", "feature")
+            commit_all(repo)
+        return result
+
+    with patch("puxti.core.git_state.subprocess.run", side_effect=switch_after_status):
+        assert checkout_commit([repo / "shop"]) is None

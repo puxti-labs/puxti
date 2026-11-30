@@ -170,6 +170,11 @@ async def _run_scan(
     # on the next --if-changed run instead of being recorded as scanned.
     # A plain dry run neither checks nor records, so it skips the hashing.
     fingerprints = fingerprint_all(connectors) if if_changed or not dry_run else []
+    # Read in the same step as the fingerprints, with nothing awaited between,
+    # so the recorded commit describes the files that were fingerprinted.
+    checkouts = {} if dry_run else {
+        c.name: scan_checkout(c, fp) for c, fp in fingerprints if fp is not None
+    }
 
     rescan_needed = False
     if if_changed:
@@ -220,9 +225,6 @@ async def _run_scan(
         if rescan_needed:
             raise typer.Exit(EXIT_RESCAN_NEEDED)
         return
-
-    # Read with the fingerprints, before scanning, for the same reason.
-    checkouts = {c.name: scan_checkout(c, fp) for c, fp in fingerprints if fp is not None}
 
     reference_index = await _reference_index(connectors)
 

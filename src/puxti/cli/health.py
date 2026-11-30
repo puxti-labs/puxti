@@ -234,8 +234,9 @@ async def _report_freshness(workspace: WorkspaceConfig | None, project_dir: str 
     elif status.stale and kind == "shared":
         # The team's reference: a branch that differs is expected, and a scan
         # from here would write the branch into it.
-        # When the base branch has moved past it, the difference is not only local.
-        cause = "" if status.base_moved else ": local changes are not in it"
+        # Only a base at the graph's commit shows the difference is local; a
+        # moved or unknown base says nothing about where it comes from.
+        cause = ": local changes are not in it" if status.base_moved is False else ""
         console.print(
             f"[yellow]–[/yellow] Knowledge Graph (shared) differs from these files{cause}"
         )

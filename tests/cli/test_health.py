@@ -552,6 +552,23 @@ def test_health_says_a_shared_graph_at_the_base_differs_only_here(tmp_path):
     assert "dbt: files changed since the last scan" in out
 
 
+def test_health_with_an_unknown_base_does_not_blame_local_changes(tmp_path):
+    from tests.core.test_git_state import init_repo
+
+    def no_origin(root, project):
+        (root / ".gitignore").write_text("graph.db*\nshop/target/\n")
+        init_repo(root)  # no origin/main to compare with
+        (project / "models" / "orders.sql").write_text("select 3 as order_id")
+
+    result = _health_against_real_graph(
+        tmp_path, edit_after_scan=False, kind="shared",
+        before_health=lambda root, project: _record_commit(root, project, no_origin),
+    )
+    out = plain(result.output)
+    assert "Knowledge Graph (shared) differs from these files" in out
+    assert "local changes are not in it" not in out
+
+
 def _record_commit(root, project, make_repo):
     """Run `make_repo`, then stamp the graph's run with the commit it scanned
     (origin/main before any later commit), as CI's scan would have."""

@@ -60,7 +60,8 @@ at scan time). On a shared graph, `base_moved` says how that commit compares wit
 `origin/<base_branch>` as last fetched in the user's checkout:
 
 - `"base_moved": true`: the base branch has moved past the graph, so CI has not rescanned
-  it yet. Say the graph lags `<base_branch>`; the user's branch is not the cause.
+  it yet. Say the graph lags `<base_branch>`. Changes on the user's branch may also
+  differ from the graph, so do not rule them out.
 - `"base_moved": false`: the graph is at the tip of `<base_branch>`. When `stale` is
   true, the difference is on the user's branch or in uncommitted changes, which is
   expected and no reason to refresh the shared graph.

@@ -24,7 +24,7 @@ GIT_TIMEOUT_SECONDS = 5.0
 # agent's context, so only a full hex object name and a plain ref name pass:
 # neither can become a git option or carry instructions to the agent.
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
-_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]{1,255}")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9._/+-]{1,255}")
 
 
 def valid_commit(commit: str | None) -> str | None:
@@ -95,19 +95,30 @@ def checkout_commit(paths: list[str | Path]) -> GitCheckout | None:
         other = _directory(path)
         if other is None or _out(other, "rev-parse", "--show-toplevel") != root:
             return None
-    commit = _out(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    if commit is None:
+    head = _head(cwd)
+    if head[0] is None:
         return None
     status = _git(
         cwd, "status", "--porcelain", "--untracked-files=all", "--", *(str(p) for p in resolved)
     )
     if status is None or status.returncode != 0 or status.stdout.strip():
         return None
-    commit = valid_commit(commit)
+    # A checkout or commit during the status check would pair one commit with
+    # another branch, or a clean status with a commit it was not taken at.
+    if _head(cwd) != head:
+        return None
+    commit = valid_commit(head[0])
     if commit is None:
         return None
-    branch = valid_branch(_out(cwd, "symbolic-ref", "--quiet", "--short", "HEAD"))
-    return GitCheckout(commit=commit, branch=branch)
+    return GitCheckout(commit=commit, branch=valid_branch(head[1]))
+
+
+def _head(cwd: Path) -> tuple[str | None, str | None]:
+    """HEAD's commit and branch (None on a detached HEAD)."""
+    return (
+        _out(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+        _out(cwd, "symbolic-ref", "--quiet", "--short", "HEAD"),
+    )
 
 
 def base_moved(commit: str | None, branch: str | None, path: str | Path | None) -> bool | None:
