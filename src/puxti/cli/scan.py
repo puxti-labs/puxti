@@ -1,7 +1,6 @@
 """`puxti scan` — bootstrap the Knowledge Graph from the configured producers."""
 
 import logging
-import os
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -14,7 +13,7 @@ from puxti.cli._app import app
 from puxti.cli._shared import _load_workspace, _run, console, err_console
 from puxti.connectors.base import BaseConnector
 from puxti.connectors.registry import build_configured_connectors
-from puxti.core.git_state import GitCheckout
+from puxti.core.git_state import GitCheckout, git_env
 from puxti.core.graph import GraphStore, KnowledgeGraph
 from puxti.core.resolution import build_reference_index
 from puxti.core.scanner import SemanticScanner
@@ -294,28 +293,11 @@ class _GitError(Exception):
     the directory not being a repository."""
 
 
-# Variables that point git at a repository other than the one holding its
-# working directory. A git hook sets GIT_DIR, so `puxti scan` run from one
-# would otherwise check the hook's repository instead of the project's.
-_GIT_LOCATION_VARS = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-        "GIT_PREFIX",
-    }
-)
-
-
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run git in `cwd`, against the repository holding it, with untranslated
     messages so its diagnostics can be matched. Raises _GitError when git itself
     cannot run."""
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    env = git_env()
     env["LC_ALL"] = "C"
     try:
         return subprocess.run(

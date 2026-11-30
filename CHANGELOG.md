@@ -5,6 +5,7 @@
 ### Fixed
 
 - Column renames preserve `CREATE VIEW` target names, including quoted and schema-qualified names and `OR ALTER`, `MATERIALIZED`, `SECURE` and `RECURSIVE` views. A view named after the renamed column no longer gets renamed along with its SQL references.
+- **The scanned commit and `base_moved` were read from the wrong repository when `GIT_DIR` was set.** Git sets `GIT_DIR` when it runs a hook, so `puxti scan --if-changed` from a post-merge hook, or `puxti health` and the MCP staleness fields under the same variables, read HEAD and `origin/<branch>` of the hook's repository instead of the project's. The commit could be recorded as missing, and `base_moved` could describe a repository the graph never scanned. puxti now drops the variables git lists in `git rev-parse --local-env-vars` (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `git -c` settings and the like) before running git, as the shared-graph branch check already partly did, so git always reads the repository holding the project directory. A project whose git directory is reached only through `GIT_DIR` now records no commit. See [Rescan only when the project changed](docs/commands.md#rescan-only-when-the-project-changed). ([#115](https://github.com/puxti-labs/puxti/issues/115))
 
 ### Added
 
