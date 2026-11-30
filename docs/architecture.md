@@ -678,9 +678,12 @@ The Knowledge Graph keeps a record of what changed and why:
 - **Correction events** record each `correct`: the old and new definition and
   which edges were kept, updated or removed.
 - **Scan runs** record each completed `scan`: per connector, where its inputs
-  live and a hash of their contents. `scan --if-changed` compares against the
-  latest one, and so do the MCP tools (`stale`, `scanned_at`) and `health`,
-  through `core/staleness.py`.
+  live and a hash of their contents, with its parts (file hash, settings hash,
+  puxti version) kept apart, and the git commit and branch the inputs were read
+  from (`core/git_state.py`; null outside git or with uncommitted inputs).
+  `scan --if-changed` compares against the latest one, and so do the MCP tools
+  (`stale`, `scanned_at`, `scanned_commit`, `base_moved`) and `health`, through
+  `core/staleness.py`.
 
 Each generated PR carries the change ID, so a PR traces back to its change
 event. There is no separate log of PRs opened or merged; GitHub holds that.

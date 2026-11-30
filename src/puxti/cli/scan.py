@@ -10,14 +10,17 @@ from puxti.cli._app import app
 from puxti.cli._shared import _load_workspace, _run, console, err_console
 from puxti.connectors.base import BaseConnector
 from puxti.connectors.registry import build_configured_connectors
+from puxti.core.git_state import GitCheckout
 from puxti.core.graph import GraphStore, KnowledgeGraph
 from puxti.core.resolution import build_reference_index
 from puxti.core.scanner import SemanticScanner
 from puxti.core.staleness import (
     Fingerprints,
     check_staleness,
+    checkout_head,
     connector_project,
     fingerprint_all,
+    scan_checkout,
 )
 from puxti.llm import COST_UNKNOWN_HINT
 from puxti.models import EntityType, ScanRun
@@ -126,15 +129,22 @@ async def _record_scan_runs(
     graph: GraphStore,
     fingerprints: Fingerprints,
     incomplete: set[str],
+    checkouts: dict[str, GitCheckout | None],
 ) -> None:
     for connector, fp in fingerprints:
         if fp is not None and connector.name not in incomplete:
+            checkout = checkouts.get(connector.name)
             await graph.record_scan_run(
                 ScanRun(
                     connector=connector.name,
                     source=fp.source,
                     project=connector_project(connector),
                     fingerprint=fp.digest,
+                    inputs_digest=fp.inputs_digest,
+                    settings_digest=fp.settings_digest,
+                    puxti_version=fp.puxti_version,
+                    git_commit=checkout.commit if checkout else None,
+                    git_branch=checkout.branch if checkout else None,
                 )
             )
 
@@ -160,7 +170,14 @@ async def _run_scan(
     # Fingerprinted before scanning, so an edit made mid-scan reads as a change
     # on the next --if-changed run instead of being recorded as scanned.
     # A plain dry run neither checks nor records, so it skips the hashing.
+    # The checkout is read before and after the fingerprints, and recorded
+    # only when HEAD did not move between: the commit then describes the
+    # files that were fingerprinted.
+    heads = {} if dry_run else {c.name: checkout_head(c) for c in connectors}
     fingerprints = fingerprint_all(connectors) if if_changed or not dry_run else []
+    checkouts = {} if dry_run else {
+        c.name: scan_checkout(c, fp, heads[c.name]) for c, fp in fingerprints if fp is not None
+    }
 
     rescan_needed = False
     if if_changed:
@@ -236,7 +253,7 @@ async def _run_scan(
         # A connector whose edge proposals were truncated or skipped is not
         # recorded: the scanner just asked for a re-run, which --if-changed must
         # not skip.
-        await _record_scan_runs(graph, fingerprints, incomplete)
+        await _record_scan_runs(graph, fingerprints, incomplete, checkouts)
     finally:
         await graph.close()
 

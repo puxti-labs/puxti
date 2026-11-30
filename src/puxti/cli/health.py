@@ -11,7 +11,14 @@ from puxti.connectors.airflow import AirflowConnector
 from puxti.connectors.dbt import DbtConnector
 from puxti.connectors.github import GitHubConnector
 from puxti.connectors.registry import build_configured_connectors, build_connector
-from puxti.core.staleness import check_staleness, fingerprint_all, graph_kind
+from puxti.core.staleness import (
+    Staleness,
+    check_staleness,
+    compare_base,
+    fingerprint_all,
+    graph_kind,
+    workspace_base_branch,
+)
 from puxti.llm import LLMAuthError, LLMBillingError, LLMConfigError, get_backend
 from puxti.settings import settings
 from puxti.workspace import WorkspaceConfig
@@ -27,7 +34,9 @@ def health(
     Graph still matches the configured connectors' files.
 
     A graph that differs from the files is a warning, never a failure; gate CI
-    on it with `puxti scan --if-changed --dry-run`.
+    on it with `puxti scan --if-changed --dry-run`. The freshness lines name the
+    commit the graph was scanned from (branch@sha) when git recorded one, and
+    for a shared graph whether origin/<branch> has moved past it.
     """
     ws = _load_workspace()
     resolved_project_dir = dbt_project_dir or (ws.dbt.project_dir if ws.dbt else None)
@@ -206,8 +215,15 @@ async def _report_freshness(workspace: WorkspaceConfig | None, project_dir: str 
     graph = KnowledgeGraph()
     try:
         await asyncio.wait_for(graph.connect(read_only=True), timeout=5.0)
-        status = await check_staleness(graph, fingerprint_all(connectors), any_source=True)
         kind = graph_kind(graph)
+        fingerprints = fingerprint_all(connectors)
+        status = await check_staleness(
+            graph, fingerprints, any_source=True, shared=kind == "shared"
+        )
+        if kind == "shared":
+            compare_base(
+                status, fingerprints, workspace_base_branch(workspace or WorkspaceConfig())
+            )
     except Exception as exc:
         console.print(f"[yellow]–[/yellow] Knowledge Graph freshness: cannot check ({exc})")
         return
@@ -218,9 +234,11 @@ async def _report_freshness(workspace: WorkspaceConfig | None, project_dir: str 
     elif status.stale and kind == "shared":
         # The team's reference: a branch that differs is expected, and a scan
         # from here would write the branch into it.
+        # Only a base at the graph's commit shows the difference is local; a
+        # moved or unknown base says nothing about where it comes from.
+        cause = ": local changes are not in it" if status.base_moved is False else ""
         console.print(
-            "[yellow]–[/yellow] Knowledge Graph (shared) differs from these files: "
-            "local changes are not in it"
+            f"[yellow]–[/yellow] Knowledge Graph (shared) differs from these files{cause}"
         )
     elif status.stale:
         console.print(
@@ -234,3 +252,22 @@ async def _report_freshness(workspace: WorkspaceConfig | None, project_dir: str 
             "[green]✓[/green] Knowledge Graph up to date  "
             f"(scanned {status.scanned_at:%Y-%m-%d %H:%M} UTC)"
         )
+    for line in _provenance_lines(status):
+        console.print(f"    • {line}", markup=False)
+
+
+def _provenance_lines(status: Staleness) -> list[str]:
+    """Notes, the commit the graph describes, and for a shared graph whether
+    its base branch has moved past it. Plain text: branch names and reasons
+    come from the graph, so they are printed without markup."""
+    lines = list(status.notes)
+    if status.commit:
+        at = f"{status.branch}@{status.commit[:7]}" if status.branch else status.commit[:7]
+        lines.append(f"graph describes {at}")
+    if status.base_moved is True:
+        lines.append(f"origin/{status.base_branch} has moved past the graph: CI has not rescanned")
+    elif status.base_moved is False:
+        lines.append(
+            f"the graph is at origin/{status.base_branch}: any difference is in this checkout"
+        )
+    return lines

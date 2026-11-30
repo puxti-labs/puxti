@@ -337,3 +337,82 @@ def test_failed_scan_of_another_checkout_invalidates_the_first(tmp_path):
     h.connectors = checkout_a
     h.invoke("--if-changed")
     assert h.scans == 2
+
+
+# ── the commit and fingerprint parts each run records (#108) ─────────────────
+
+
+def _last_run(h):
+    async def go():
+        kg = SqliteKnowledgeGraph(h.db_path)
+        await kg.connect()
+        try:
+            return await kg.get_last_project_scan_run("dbt", "shop")
+        finally:
+            await kg.close()
+    return asyncio.run(go())
+
+
+def _git_harness(tmp_path):
+    from tests.core.test_git_state import init_repo
+
+    h = Harness(tmp_path / "repo")
+    (tmp_path / "repo" / ".gitignore").write_text("shop/target/\ngraph.db*\n")
+    head = init_repo(tmp_path / "repo")
+    return h, head
+
+
+def test_scan_records_the_commit_and_branch(tmp_path):
+    from puxti import __version__
+
+    h, head = _git_harness(tmp_path)
+    assert h.invoke().exit_code == 0
+    run = _last_run(h)
+    assert (run.git_commit, run.git_branch) == (head, "main")
+    assert run.puxti_version == __version__
+    assert run.inputs_digest and run.settings_digest
+
+
+def test_scan_outside_git_records_no_commit(tmp_path):
+    h = Harness(tmp_path)
+    assert h.invoke().exit_code == 0
+    run = _last_run(h)
+    assert (run.git_commit, run.git_branch) == (None, None)
+    # The parts are recorded regardless.
+    assert run.inputs_digest is not None
+
+
+def test_scan_with_uncommitted_inputs_records_no_commit(tmp_path):
+    h, _ = _git_harness(tmp_path)
+    (h.project / "models" / "orders.sql").write_text("select 2 as order_id")
+    assert h.invoke().exit_code == 0
+    assert _last_run(h).git_commit is None
+
+
+def test_a_git_failure_never_breaks_a_scan(tmp_path):
+    h, _ = _git_harness(tmp_path)
+    with patch("puxti.core.git_state.subprocess.run", side_effect=OSError("no git")):
+        result = h.invoke()
+    assert result.exit_code == 0, result.output
+    assert h.scans == 1
+    assert _last_run(h).git_commit is None
+
+
+def test_a_branch_switch_during_fingerprinting_records_no_commit(tmp_path):
+    from puxti.core.staleness import fingerprint_all
+    from tests.core.test_git_state import commit_all, git
+
+    h, _ = _git_harness(tmp_path)
+
+    def then_switch(connectors):
+        fingerprints = fingerprint_all(connectors)
+        root = tmp_path / "repo"
+        git(root, "checkout", "-q", "-b", "feature")
+        (h.project / "models" / "orders.sql").write_text("select 2 as order_id")
+        commit_all(root)
+        return fingerprints
+
+    with patch("puxti.cli.scan.fingerprint_all", side_effect=then_switch):
+        assert h.invoke().exit_code == 0
+    run = _last_run(h)
+    assert (run.git_commit, run.git_branch) == (None, None)

@@ -21,6 +21,7 @@ import logging
 from puxti.core.graph import (
     _PURGE_SCAN_RUNS_SQL,
     _SCHEMA,
+    SCAN_RUN_ADDED_COLUMNS,
     _merged_dependents,
     _search_sql,
     _to_definition,
@@ -28,6 +29,9 @@ from puxti.core.graph import (
     _to_entity_with_definition,
     _to_semantic_edge,
     _walk_with_fallback,
+    scan_run_insert,
+    scan_run_select,
+    scan_run_values,
 )
 from puxti.models import (
     ChangeEvent,
@@ -80,6 +84,8 @@ class PostgresKnowledgeGraph:
         self._lock = asyncio.Lock()
         # Tables a read-only connection found missing; see connect(read_only=True).
         self._missing_tables: set[str] = set()
+        # SCAN_RUN_ADDED_COLUMNS a read-only connection found missing.
+        self._missing_scan_columns: set[str] = set()
 
     @_serialized
     async def connect(self, read_only: bool = False) -> None:
@@ -104,6 +110,14 @@ class PostgresKnowledgeGraph:
                     for t in ("entities", "scan_runs")
                     if await self._conn.fetchval("SELECT to_regclass($1)", t) is None
                 }
+                if "scan_runs" not in self._missing_tables:
+                    rows = await self._conn.fetch(
+                        "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) "
+                        "AND attnum > 0 AND NOT attisdropped",
+                        "scan_runs",
+                    )
+                    columns = {row["attname"] for row in rows}
+                    self._missing_scan_columns = set(SCAN_RUN_ADDED_COLUMNS) - columns
             except BaseException:
                 self._conn.terminate()
                 self._conn = None
@@ -136,6 +150,11 @@ class PostgresKnowledgeGraph:
         await self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_entities_status ON entities(status)"
         )
+        for column in SCAN_RUN_ADDED_COLUMNS:
+            # Older runs keep NULL: their parts and checkout were never recorded.
+            await self._conn.execute(
+                f"ALTER TABLE scan_runs ADD COLUMN IF NOT EXISTS {column} TEXT"
+            )
 
     @_serialized
     async def close(self) -> None:
@@ -740,15 +759,9 @@ class PostgresKnowledgeGraph:
                 run.project,
                 run.source,
             )
+            values = scan_run_values(run)
             await self._conn.execute(
-                "INSERT INTO scan_runs (id, connector, source, project, fingerprint, scanned_at) "
-                "VALUES ($1, $2, $3, $4, $5, $6)",
-                run.id,
-                run.connector,
-                run.source,
-                run.project,
-                run.fingerprint,
-                run.scanned_at.isoformat(),
+                scan_run_insert([f"${i}" for i in range(1, len(values) + 1)]), *values
             )
 
     @_serialized
@@ -768,7 +781,7 @@ class PostgresKnowledgeGraph:
         if "scan_runs" in self._missing_tables:
             return None
         row = await self._conn.fetchrow(
-            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            f"{scan_run_select(self._missing_scan_columns)} "
             "WHERE connector = $1 AND source = $2 ORDER BY scanned_at DESC LIMIT 1",
             connector,
             source,
@@ -781,7 +794,7 @@ class PostgresKnowledgeGraph:
         if "scan_runs" in self._missing_tables:
             return None
         row = await self._conn.fetchrow(
-            "SELECT id, connector, source, project, fingerprint, scanned_at FROM scan_runs "
+            f"{scan_run_select(self._missing_scan_columns)} "
             "WHERE connector = $1 AND project = $2 ORDER BY scanned_at DESC LIMIT 1",
             connector,
             project,

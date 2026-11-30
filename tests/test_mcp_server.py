@@ -650,3 +650,116 @@ async def test_an_empty_shared_graph_does_not_suggest_a_scan():
         result = json.loads(await describe_entity("model.shop.orders"))
     assert "puxti scan" not in result["error"]
     assert "base branch" in result["error"]
+
+
+# ── the scanned commit and the base branch (#108) ─────────────────────────────
+
+_PROVENANCE = ("scanned_commit", "scanned_branch", "base_branch", "base_moved")
+
+
+async def _rescan_at(graph, commit, branch="main"):
+    """Record the scan run again, as a scan of `commit` would."""
+    from puxti.connectors.registry import build_configured_connectors
+    from puxti.core.staleness import fingerprint_all
+    from puxti.models import ScanRun
+    from puxti.workspace import load_workspace
+
+    for connector, fp in fingerprint_all(build_configured_connectors(load_workspace())):
+        await graph.record_scan_run(ScanRun(
+            connector=connector.name, source=fp.source, project="shop", fingerprint=fp.digest,
+            inputs_digest=fp.inputs_digest, settings_digest=fp.settings_digest,
+            puxti_version=fp.puxti_version, git_commit=commit, git_branch=branch,
+        ))
+
+
+async def test_every_graph_tool_reports_the_scanned_commit(tmp_path, monkeypatch):
+    graph, _, _ = await _scanned_workspace(tmp_path, monkeypatch)
+    try:
+        with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
+            before = await _every_tool_response()
+            await _rescan_at(graph, "a" * 40)
+            after = await _every_tool_response()
+    finally:
+        await graph.close()
+    for response in before:
+        assert {k: response[k] for k in _PROVENANCE} == dict.fromkeys(_PROVENANCE), response
+    for response in after:
+        assert response["scanned_commit"] == "a" * 40
+        assert response["scanned_branch"] == "main"
+        # A local graph is compared with the files, not with a base branch.
+        assert (response["base_branch"], response["base_moved"]) == (None, None)
+
+
+async def _shared_repo_workspace(tmp_path, monkeypatch):
+    from tests.core.test_git_state import init_repo
+
+    graph, project, _ = await _scanned_workspace(tmp_path, monkeypatch)
+    (tmp_path / ".gitignore").write_text("graph.db*\nshop/target/\n")
+    scanned = init_repo(tmp_path)
+    await _rescan_at(graph, scanned)
+    return graph, project, scanned
+
+
+async def test_a_shared_graph_says_when_the_base_branch_moved_past_it(tmp_path, monkeypatch):
+    from puxti.mcp_server import describe_entity
+    from tests.core.test_git_state import commit_all, git
+
+    graph, project, scanned = await _shared_repo_workspace(tmp_path, monkeypatch)
+    try:
+        with (
+            patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)),
+            patch("puxti.mcp_server.graph_kind", return_value="shared"),
+        ):
+            git(tmp_path, "update-ref", "refs/remotes/origin/main", scanned)
+            at_base = json.loads(await describe_entity("model.shop.orders"))
+            # Someone merges to main; CI has not rescanned.
+            (project / "models" / "orders.sql").write_text("select 2 as order_id")
+            git(tmp_path, "update-ref", "refs/remotes/origin/main", commit_all(tmp_path))
+            moved = json.loads(await describe_entity("model.shop.orders"))
+    finally:
+        await graph.close()
+    assert (at_base["scanned_commit"], at_base["base_branch"]) == (scanned, "main")
+    assert at_base["base_moved"] is False
+    assert at_base["stale"] is False
+    assert moved["base_moved"] is True
+    assert moved["stale"] is True
+
+
+async def test_a_branch_that_differs_from_an_unmoved_base(tmp_path, monkeypatch):
+    # "Your branch differs from the graph": stale, but main has not moved.
+    from puxti.mcp_server import describe_entity
+    from tests.core.test_git_state import git
+
+    graph, project, scanned = await _shared_repo_workspace(tmp_path, monkeypatch)
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", scanned)
+    git(tmp_path, "checkout", "-q", "-b", "feature")
+    (project / "models" / "orders.sql").write_text("select 3 as order_id")
+    try:
+        with (
+            patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)),
+            patch("puxti.mcp_server.graph_kind", return_value="shared"),
+        ):
+            result = json.loads(await describe_entity("model.shop.orders"))
+    finally:
+        await graph.close()
+    assert result["stale"] is True
+    assert result["base_moved"] is False
+    assert result["scanned_branch"] == "main"
+
+
+async def test_a_git_failure_leaves_base_moved_null(tmp_path, monkeypatch):
+    from puxti.mcp_server import describe_entity
+
+    graph, _, scanned = await _shared_repo_workspace(tmp_path, monkeypatch)
+    try:
+        with (
+            patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)),
+            patch("puxti.mcp_server.graph_kind", return_value="shared"),
+            patch("puxti.core.git_state.subprocess.run", side_effect=OSError("no git")),
+        ):
+            result = json.loads(await describe_entity("model.shop.orders"))
+    finally:
+        await graph.close()
+    assert result["name"] == "orders"
+    assert result["scanned_commit"] == scanned
+    assert result["base_moved"] is None

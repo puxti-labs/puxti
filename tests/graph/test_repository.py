@@ -1020,3 +1020,149 @@ async def test_column_fallback_stays_in_its_own_project(kg: KnowledgeGraph) -> N
     assert one_hop == {"chart.bi.c", "model.p.revenue"}
     deps = {e.id for e, _ in await kg.get_structural_dependents_with_depth("model.p.orders.amount")}
     assert deps == {"chart.bi.c", "model.p.revenue"}
+
+
+# ── scan run parts and checkout (#108) ───────────────────────────────────────
+
+_PARTS = dict(
+    inputs_digest="i" * 64, settings_digest="s" * 64, puxti_version="0.9.0",
+    git_commit="a" * 40, git_branch="main",
+)
+
+# scan_runs as it shipped before the parts and checkout columns.
+_OLD_SCAN_RUNS_SCHEMA = """
+CREATE TABLE scan_runs (
+    id TEXT PRIMARY KEY,
+    connector TEXT NOT NULL,
+    source TEXT NOT NULL,
+    project TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL,
+    scanned_at TEXT NOT NULL
+);
+"""
+_OLD_SCAN_RUN_ROW = (
+    "INSERT INTO scan_runs (id, connector, source, project, fingerprint, scanned_at) "
+    "VALUES ('r1', 'dbt', '/p/manifest.json', 'alpha', 'old', '2026-01-01T00:00:00+00:00')"
+)
+
+
+@pytest.mark.asyncio
+async def test_scan_run_parts_and_checkout_round_trip(kg: KnowledgeGraph) -> None:
+    await kg.record_scan_run(_run("fp").model_copy(update=_PARTS))
+    for run in (
+        await kg.get_last_scan_run("dbt", "/p/manifest.json"),
+        await kg.get_last_project_scan_run("dbt", "alpha"),
+    ):
+        assert run is not None
+        assert run.model_dump(include=set(_PARTS)) == _PARTS
+
+
+@pytest.mark.asyncio
+async def test_scan_run_without_checkout_reads_back_none(kg: KnowledgeGraph) -> None:
+    await kg.record_scan_run(_run("fp"))
+    run = await kg.get_last_scan_run("dbt", "/p/manifest.json")
+    assert (run.git_commit, run.git_branch, run.puxti_version) == (None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_scan_runs_migration_keeps_old_rows(tmp_path: Path) -> None:
+    """A graph.db whose scan_runs predates the new columns upgrades on connect:
+    old rows read back with None parts, and new runs record them."""
+    db_path = tmp_path / "graph.db"
+    async with aiosqlite.connect(str(db_path)) as raw:
+        await raw.executescript(_OLD_SCAN_RUNS_SCHEMA)
+        await raw.execute(_OLD_SCAN_RUN_ROW)
+        await raw.commit()
+
+    for _ in range(2):  # re-opening is a no-op
+        graph = KnowledgeGraph(db_path=db_path)
+        await graph.connect()
+        try:
+            old = await graph.get_last_scan_run("dbt", "/p/manifest.json")
+            assert (old.fingerprint, old.git_commit, old.inputs_digest) == ("old", None, None)
+        finally:
+            await graph.close()
+
+    graph = KnowledgeGraph(db_path=db_path)
+    await graph.connect()
+    try:
+        await graph.record_scan_run(_run("new", at=5).model_copy(update=_PARTS))
+        new = await graph.get_last_scan_run("dbt", "/p/manifest.json")
+        assert new.model_dump(include=set(_PARTS)) == _PARTS
+    finally:
+        await graph.close()
+
+
+@pytest.mark.asyncio
+async def test_read_only_connect_reads_an_old_scan_runs_table(tmp_path: Path) -> None:
+    """`puxti health` and `scan --if-changed --dry-run` open read-only, which
+    skips migrations: an old scan_runs still reads, with None for new columns,
+    and is left as it was."""
+    db_path = tmp_path / "graph.db"
+    async with aiosqlite.connect(str(db_path)) as raw:
+        await raw.executescript(_OLD_SCAN_RUNS_SCHEMA)
+        await raw.execute(_OLD_SCAN_RUN_ROW)
+        await raw.commit()
+
+    graph = SqliteKnowledgeGraph(db_path)
+    await graph.connect(read_only=True)
+    try:
+        run = await graph.get_last_project_scan_run("dbt", "alpha")
+        assert (run.fingerprint, run.git_commit, run.settings_digest) == ("old", None, None)
+    finally:
+        await graph.close()
+
+    async with aiosqlite.connect(str(db_path)) as raw:
+        async with raw.execute("PRAGMA table_info(scan_runs)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+    assert "git_commit" not in columns
+
+
+@pytest.mark.asyncio
+async def test_postgres_scan_runs_migration_keeps_old_rows() -> None:
+    """The Postgres twin of the SQLite migration test, read-only included."""
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL not set; skipping Postgres backend tests")
+    import asyncpg
+
+    schema = f"puxti_test_{uuid4().hex}"
+    admin = await asyncpg.connect(url)
+    await admin.execute(f'CREATE SCHEMA "{schema}"')
+    await admin.close()
+    dsn = _with_search_path(url, schema)
+    try:
+        raw = await asyncpg.connect(dsn)
+        await raw.execute(_OLD_SCAN_RUNS_SCHEMA)
+        await raw.execute(_OLD_SCAN_RUN_ROW)
+        await raw.close()
+
+        reader = PostgresKnowledgeGraph(dsn)
+        await reader.connect(read_only=True)
+        try:
+            run = await reader.get_last_scan_run("dbt", "/p/manifest.json")
+            assert (run.fingerprint, run.git_commit) == ("old", None)
+        finally:
+            await reader.close()
+
+        for _ in range(2):  # re-opening is a no-op
+            graph = PostgresKnowledgeGraph(dsn)
+            await graph.connect()
+            try:
+                old = await graph.get_last_scan_run("dbt", "/p/manifest.json")
+                assert (old.fingerprint, old.git_commit) == ("old", None)
+            finally:
+                await graph.close()
+
+        graph = PostgresKnowledgeGraph(dsn)
+        await graph.connect()
+        try:
+            await graph.record_scan_run(_run("new", at=5).model_copy(update=_PARTS))
+            new = await graph.get_last_scan_run("dbt", "/p/manifest.json")
+            assert new.model_dump(include=set(_PARTS)) == _PARTS
+        finally:
+            await graph.close()
+    finally:
+        admin = await asyncpg.connect(url)
+        await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await admin.close()

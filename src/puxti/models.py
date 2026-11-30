@@ -108,11 +108,23 @@ class SourceFingerprint(BaseModel):
 
     source: str
     digest: str  # sha256 hex
+    # The parts of a scan fingerprint (puxti.core.staleness.connector_fingerprint),
+    # kept apart so staleness can say which one changed. None on a connector's
+    # own fingerprint, which covers its files only.
+    inputs_digest: str | None = None
+    settings_digest: str | None = None
+    puxti_version: str | None = None
 
 
 class ScanRun(BaseModel):
     """One completed `puxti scan` of one connector. `scan --if-changed` compares
-    the latest row per (connector, source) with the current fingerprint."""
+    the latest row per (connector, source) with the current fingerprint.
+
+    `inputs_digest`, `settings_digest` and `puxti_version` are the parts of
+    `fingerprint`, recorded apart. `git_commit` and `git_branch` are the
+    checkout the inputs were read from: None outside a git repository, when
+    the inputs had uncommitted changes, or (branch only) on a detached HEAD.
+    All five are None on runs recorded before they existed."""
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     connector: str
@@ -120,6 +132,11 @@ class ScanRun(BaseModel):
     project: str = ""
     fingerprint: str
     scanned_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    inputs_digest: str | None = None
+    settings_digest: str | None = None
+    puxti_version: str | None = None
+    git_commit: str | None = None
+    git_branch: str | None = None
 
 
 # ── Change events ─────────────────────────────────────────────────────────────

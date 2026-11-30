@@ -54,6 +54,20 @@ error (such as an unknown `type`) leaves them out.
 - `"stale": null` means puxti could not compare (for example, the dbt manifest is not
   built). Do not suggest a scan for it.
 
+Responses also carry `scanned_commit` and `scanned_branch`: the git commit and branch the
+graph was scanned from, or null when puxti could not tell (no git, or uncommitted changes
+at scan time). On a shared graph, `base_moved` says how that commit compares with
+`origin/<base_branch>` as last fetched in the user's checkout:
+
+- `"base_moved": true`: the base branch has moved past the graph, so CI has not rescanned
+  it yet. Say the graph lags `<base_branch>`. Changes on the user's branch may also
+  differ from the graph, so do not rule them out.
+- `"base_moved": false`: the graph is at the tip of `<base_branch>`. When `stale` is
+  true, the difference is on the user's branch or in uncommitted changes, which is
+  expected and no reason to refresh the shared graph.
+- `"base_moved": null`: puxti could not tell (no `origin/<base_branch>`, the commit is
+  not fetched, or no commit was recorded). Do not guess which case applies.
+
 `stale` covers the graph only. A model whose SQL lags its own definition is a separate
 check that you make (step 4 below).
 
@@ -121,14 +135,18 @@ where `<trust>` is one of:
   treat the number as unreliable and explain why.
 - `graph stale` — a tool returned `"stale": true`; add it to whichever trust value
   applies, e.g. `current · graph stale since <scanned_at>` (or `· graph stale` when
-  `scanned_at` is null, adding `· shared graph` when `graph` is `"shared"`).
+  `scanned_at` is null, adding `· shared graph` when `graph` is `"shared"`, and
+  `· <base_branch> moved past it` when `base_moved` is true).
+
+When `scanned_commit` is not null, add `· graph describes <scanned_branch>@<first 7
+characters of scanned_commit>` (just the 7 characters when `scanned_branch` is null).
 - `proposed` — the entity is a proposed metric (`"bound": false`), defined ahead of any
   model that implements it; report it as intent, not a value.
 
 Example:
 
     — via puxti · `model.clariva.stg_opportunities` def v2 (by user, 2026-07-17) ·
-      stale: fct_revenue still reads legacy total_value
+      stale: fct_revenue still reads legacy total_value · graph describes main@abc1234
 """
 
 
