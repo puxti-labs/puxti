@@ -48,6 +48,12 @@ def repo(tmp_path, monkeypatch):
     return tmp_path
 
 
+def out(result) -> str:
+    """Output without ANSI codes and with Rich's line wrapping undone, so
+    assertions hold at any terminal width and temp path length."""
+    return " ".join(plain(result.output).split())
+
+
 def shared(h: Harness, *args: str):
     with patch("puxti.cli.scan.graph_kind", return_value="shared"):
         return h.invoke(*args)
@@ -58,9 +64,9 @@ def test_feature_branch_against_shared_graph_exits_1_without_writing(tmp_path, r
     h = Harness(tmp_path)
     result = shared(h)
     assert result.exit_code == 1
-    out = plain(result.output)
-    assert "refusing to scan from branch 'feat/x'" in out
-    assert "--allow-branch" in out
+    text = out(result)
+    assert "refusing to scan from branch 'feat/x'" in text
+    assert "--allow-branch" in text
     assert h.scans == 0
     assert not h.db_path.exists()
 
@@ -85,7 +91,7 @@ def test_dry_run_is_allowed_from_feature_branch(tmp_path, repo, args):
     git(repo, "checkout", "--quiet", "-b", "feat/x")
     h = Harness(tmp_path)
     result = shared(h, *args)
-    assert "refusing" not in plain(result.output)
+    assert "refusing" not in out(result)
     assert result.exit_code in (0, 3), result.output
     assert h.scans == 0
 
@@ -96,7 +102,7 @@ def test_if_changed_on_feature_branch_skips_an_up_to_date_graph(tmp_path, repo):
     git(repo, "checkout", "--quiet", "-b", "feat/x")
     result = shared(h, "--if-changed")
     assert result.exit_code == 0, result.output
-    assert "No changes since the last scan" in plain(result.output)
+    assert "No changes since the last scan" in out(result)
     assert h.scans == 1
 
 
@@ -105,7 +111,7 @@ def test_if_changed_on_feature_branch_refuses_a_stale_graph_without_writing(tmp_
     h = Harness(tmp_path)
     result = shared(h, "--if-changed")
     assert result.exit_code == 1
-    assert "refusing" in plain(result.output)
+    assert "refusing" in out(result)
     assert h.scans == 0
     assert not h.db_path.exists()
 
@@ -115,7 +121,7 @@ def test_base_branch_from_puxti_yml(tmp_path, repo):
     h = Harness(tmp_path)
     refused = shared(h)
     assert refused.exit_code == 1
-    assert "refreshed from develop" in plain(refused.output)
+    assert "refreshed from develop" in out(refused)
 
     git(repo, "checkout", "--quiet", "-b", "develop")
     assert shared(h).exit_code == 0
@@ -157,7 +163,7 @@ def test_detached_head_off_origin_base_is_refused(tmp_path, repo):
     h = Harness(tmp_path)
     result = shared(h)
     assert result.exit_code == 1
-    assert "detached HEAD" in plain(result.output)
+    assert "detached HEAD" in out(result)
     assert h.scans == 0
 
 
@@ -166,7 +172,7 @@ def test_detached_head_without_origin_base_says_it_is_not_fetched(tmp_path, repo
     h = Harness(tmp_path)
     result = shared(h)
     assert result.exit_code == 1
-    assert "origin/main not fetched" in plain(result.output)
+    assert "origin/main not fetched" in out(result)
 
 
 def test_project_repo_is_checked_not_the_working_directory(
@@ -180,7 +186,7 @@ def test_project_repo_is_checked_not_the_working_directory(
     h = Harness(tmp_path)
     result = shared(h)
     assert result.exit_code == 1
-    assert "refusing to scan from branch 'feat/x'" in plain(result.output)
+    assert "refusing to scan from branch 'feat/x'" in out(result)
 
 
 def test_outside_git_repository_warns_and_scans(tmp_path, monkeypatch):
@@ -188,7 +194,7 @@ def test_outside_git_repository_warns_and_scans(tmp_path, monkeypatch):
     h = Harness(tmp_path)
     result = shared(h)
     assert result.exit_code == 0, result.output
-    assert "is not in a git repository" in plain(result.output)
+    assert "is not in a git repository" in out(result)
     assert h.scans == 1
 
 
@@ -197,7 +203,7 @@ def test_missing_git_refuses(tmp_path, repo):
     with patch("puxti.cli.scan.subprocess.run", side_effect=FileNotFoundError("git")):
         result = shared(h)
     assert result.exit_code == 1
-    assert "git is not installed" in plain(result.output)
+    assert "git is not installed" in out(result)
     assert h.scans == 0
 
 
@@ -211,7 +217,7 @@ def test_git_refusing_the_repository_refuses(tmp_path, repo):
     with patch("puxti.cli.scan.subprocess.run", return_value=refused):
         result = shared(h)
     assert result.exit_code == 1
-    assert "dubious ownership" in plain(result.output)
+    assert "dubious ownership" in out(result)
     assert h.scans == 0
 
 
@@ -236,4 +242,4 @@ def test_postgres_graph_is_shared(tmp_path, repo):
     ):
         result = runner.invoke(app, ["scan"])
     assert result.exit_code == 1
-    assert "refusing" in plain(result.output)
+    assert "refusing" in out(result)
