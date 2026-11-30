@@ -1,6 +1,7 @@
 """`puxti scan` — bootstrap the Knowledge Graph from the configured producers."""
 
 import logging
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -293,12 +294,32 @@ class _GitError(Exception):
     the directory not being a repository."""
 
 
+# Variables that point git at a repository other than the one holding its
+# working directory. A git hook sets GIT_DIR, so `puxti scan` run from one
+# would otherwise check the hook's repository instead of the project's.
+_GIT_LOCATION_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
+
+
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run git in `cwd`. Raises _GitError when git itself cannot run."""
+    """Run git in `cwd`, against the repository holding it. Raises _GitError
+    when git itself cannot run."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     try:
         return subprocess.run(
             ["git", "--no-optional-locks", *args],
             cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -317,12 +338,13 @@ def _base_branches(ws: WorkspaceConfig) -> list[str]:
 
 
 def _project_dirs(connectors: list[BaseConnector]) -> list[Path]:
-    """The existing directories the connectors read from, the current directory
-    for a connector without one. A missing directory is left to the connector
-    to report."""
+    """The existing directories the connectors read from (project_dir, or an
+    Airflow connector's dags_dir), the current directory for a connector with
+    neither. A missing directory is left to the connector to report."""
     dirs: list[Path] = []
     for connector in connectors:
-        path = Path(connector.config.get("project_dir") or ".").resolve()
+        root = connector.config.get("project_dir") or connector.config.get("dags_dir")
+        path = Path(root or ".").resolve()
         if path.is_dir() and path not in dirs:
             dirs.append(path)
     return dirs

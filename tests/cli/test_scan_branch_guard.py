@@ -11,14 +11,17 @@ from unittest.mock import patch
 import pytest
 
 from puxti.cli import app
+from puxti.connectors.airflow import AirflowConnector
+from puxti.connectors.dbt import DbtConnector
 from puxti.core.graph_postgres import PostgresKnowledgeGraph
 from tests.cli._helpers import plain, runner
 from tests.cli.test_scan_if_changed import Harness
 
 
 def git(cwd, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
     ).stdout.strip()
 
 
@@ -183,6 +186,49 @@ def test_project_repo_is_checked_not_the_working_directory(
     git(repo, "checkout", "--quiet", "-b", "feat/x")
     outside = tmp_path_factory.mktemp("elsewhere")
     monkeypatch.chdir(outside)
+    h = Harness(tmp_path)
+    result = shared(h)
+    assert result.exit_code == 1
+    assert "refusing to scan from branch 'feat/x'" in out(result)
+
+
+def other_repo(tmp_path_factory, branch: str):
+    """A second repository, checked out on `branch`, with a dags/ folder."""
+    path = tmp_path_factory.mktemp("airflow")
+    git(path, "init", "--quiet", "--initial-branch=main")
+    commit(path, "init")
+    if branch != "main":
+        git(path, "checkout", "--quiet", "-b", branch)
+    (path / "dags").mkdir()
+    return path
+
+
+@pytest.mark.parametrize(("branch", "exit_code"), [("feat/dags", 1), ("main", 0)])
+def test_airflow_dags_repo_is_checked(tmp_path, repo, tmp_path_factory, branch, exit_code):
+    """Airflow reads dags_dir and has no project_dir: its repository is the one
+    checked, not the working directory's."""
+    dags = other_repo(tmp_path_factory, branch) / "dags"
+    h = Harness(tmp_path)
+    h.connectors = lambda: [
+        DbtConnector({"project_dir": str(h.project)}),
+        AirflowConnector({"dags_dir": str(dags)}),
+    ]
+    result = shared(h)
+    assert result.exit_code == exit_code, result.output
+    if exit_code:
+        assert "refusing to scan from branch 'feat/dags'" in out(result)
+        assert not h.db_path.exists()
+
+
+def test_git_dir_from_a_hook_does_not_redirect_the_check(
+    tmp_path, repo, tmp_path_factory, monkeypatch
+):
+    """Run from a git hook of a repository on main (git sets GIT_DIR), with the
+    project's repository on a feature branch."""
+    git(repo, "checkout", "--quiet", "-b", "feat/x")
+    hook_repo = other_repo(tmp_path_factory, "main")
+    monkeypatch.setenv("GIT_DIR", str(hook_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(hook_repo))
     h = Harness(tmp_path)
     result = shared(h)
     assert result.exit_code == 1
