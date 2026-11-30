@@ -244,6 +244,26 @@ def test_outside_git_repository_warns_and_scans(tmp_path, monkeypatch):
     assert h.scans == 1
 
 
+def test_git_runs_untranslated_in_the_project_repository(tmp_path, repo, monkeypatch):
+    """"not a git repository" is matched in git's stderr, which a translated
+    locale would change."""
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
+    real_run = subprocess.run
+    envs = []
+
+    def spy(cmd, *args, **kwargs):
+        if cmd[0] == "git" and "cwd" in kwargs:  # the guard's calls; git_state uses -C
+            envs.append(kwargs.get("env") or {})
+        return real_run(cmd, *args, **kwargs)
+
+    h = Harness(tmp_path)
+    with patch("puxti.cli.scan.subprocess.run", side_effect=spy):
+        assert shared(h).exit_code == 0
+    assert envs
+    assert all(e.get("LC_ALL") == "C" and "GIT_DIR" not in e for e in envs)
+
+
 def test_missing_git_refuses(tmp_path, repo):
     h = Harness(tmp_path)
     with patch("puxti.cli.scan.subprocess.run", side_effect=FileNotFoundError("git")):

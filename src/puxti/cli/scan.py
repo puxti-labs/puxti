@@ -312,9 +312,11 @@ _GIT_LOCATION_VARS = frozenset(
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run git in `cwd`, against the repository holding it. Raises _GitError
-    when git itself cannot run."""
+    """Run git in `cwd`, against the repository holding it, with untranslated
+    messages so its diagnostics can be matched. Raises _GitError when git itself
+    cannot run."""
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    env["LC_ALL"] = "C"
     try:
         return subprocess.run(
             ["git", "--no-optional-locks", *args],
