@@ -17,7 +17,13 @@ from pathlib import Path
 
 from puxti import __version__
 from puxti.connectors.base import BaseConnector
-from puxti.core.git_state import GitCheckout, base_moved, checkout_commit
+from puxti.core.git_state import (
+    GitCheckout,
+    base_moved,
+    checkout_commit,
+    valid_branch,
+    valid_commit,
+)
 from puxti.core.graph import GraphStore
 from puxti.models import ScanRun, SourceFingerprint
 from puxti.workspace import WorkspaceConfig
@@ -261,8 +267,9 @@ async def check_staleness(
         scanned_at=min(times) if complete else None,
         reasons=reasons,
         notes=notes,
-        commit=_shared_value([r.git_commit for r in runs]) if complete else None,
-        branch=_shared_value([r.git_branch for r in runs]) if complete else None,
+        # Validated again on read: the graph may hold values no scan wrote.
+        commit=valid_commit(_shared_value([r.git_commit for r in runs])) if complete else None,
+        branch=valid_branch(_shared_value([r.git_branch for r in runs])) if complete else None,
     )
 
 
@@ -278,7 +285,7 @@ def compare_base(status: Staleness, fingerprints: Fingerprints, base_branch: str
     shared graph describes has moved past it in this checkout's last fetch.
     The branch is the one the graph was scanned from, else `base_branch` (the
     workspace's). Runs git, so call it off the event loop; never raises."""
-    branch = status.branch or base_branch
+    branch = valid_branch(status.branch or base_branch)
     if not status.commit or not branch:
         return
     path = next((git_paths(c, fp)[0] for c, fp in fingerprints if fp is not None), None)

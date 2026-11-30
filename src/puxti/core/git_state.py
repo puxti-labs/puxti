@@ -19,15 +19,26 @@ logger = logging.getLogger(__name__)
 #: Seconds each git call may take before it counts as unknown.
 GIT_TIMEOUT_SECONDS = 5.0
 
-# A commit read back from the graph is data someone else wrote: only a full
-# hex object name is passed to git, and a branch is only ever used inside a
-# refs/remotes/origin/ ref name, so neither can become an option.
-_COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
-_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+# A commit or branch read back from the graph is data someone else wrote (on a
+# shared graph, anyone who can write to the database). It reaches git and the
+# agent's context, so only a full hex object name and a plain ref name pass:
+# neither can become a git option or carry instructions to the agent.
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]{1,255}")
 
 
-def _valid_branch(branch: str) -> bool:
-    return bool(_BRANCH_RE.match(branch)) and not branch.startswith("-") and ".." not in branch
+def valid_commit(commit: str | None) -> str | None:
+    """`commit` when it is a full hex object name, else None."""
+    return commit if isinstance(commit, str) and _COMMIT_RE.fullmatch(commit) else None
+
+
+def valid_branch(branch: str | None) -> str | None:
+    """`branch` when it is a plain ref name (no option, no `..`), else None."""
+    if not isinstance(branch, str) or not _BRANCH_RE.fullmatch(branch):
+        return None
+    if branch.startswith(("-", "/", ".")) or branch.endswith(("/", ".", ".lock")) or ".." in branch:
+        return None
+    return branch
 
 
 @dataclass(frozen=True)
@@ -92,7 +103,10 @@ def checkout_commit(paths: list[str | Path]) -> GitCheckout | None:
     )
     if status is None or status.returncode != 0 or status.stdout.strip():
         return None
-    branch = _out(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
+    commit = valid_commit(commit)
+    if commit is None:
+        return None
+    branch = valid_branch(_out(cwd, "symbolic-ref", "--quiet", "--short", "HEAD"))
     return GitCheckout(commit=commit, branch=branch)
 
 
@@ -104,7 +118,7 @@ def base_moved(commit: str | None, branch: str | None, path: str | Path | None) 
     or a remote branch behind or diverged from it."""
     if not commit or not branch or path is None:
         return None
-    if not _COMMIT_RE.match(commit) or not _valid_branch(branch):
+    if valid_commit(commit) is None or valid_branch(branch) is None:
         return None
     try:
         cwd = _directory(Path(path).resolve())
