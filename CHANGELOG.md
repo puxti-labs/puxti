@@ -2,10 +2,7 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- Column renames preserve `CREATE VIEW` target names, including quoted and schema-qualified names and `OR ALTER`, `MATERIALIZED`, `SECURE` and `RECURSIVE` views. A view named after the renamed column no longer gets renamed along with its SQL references.
-- **The scanned commit and `base_moved` were read from the wrong repository when `GIT_DIR` was set.** Git sets `GIT_DIR` when it runs a hook, so `puxti scan --if-changed` from a post-merge hook, or `puxti health` and the MCP staleness fields under the same variables, read HEAD and `origin/<branch>` of the hook's repository instead of the project's. The commit could be recorded as missing, and `base_moved` could describe a repository the graph never scanned. puxti now drops the variables git lists in `git rev-parse --local-env-vars` (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `git -c` settings and the like) before running git, as the shared-graph branch check already partly did, so git always reads the repository holding the project directory. A project whose git directory is reached only through `GIT_DIR` now records no commit. See [Rescan only when the project changed](docs/commands.md#rescan-only-when-the-project-changed). ([#115](https://github.com/puxti-labs/puxti/issues/115))
+## [0.23.0] — 2026-11-30
 
 ### Added
 
@@ -15,6 +12,8 @@
 
 ### Fixed
 
+- Column renames preserve `CREATE VIEW` target names, including quoted and schema-qualified names and `OR ALTER`, `MATERIALIZED`, `SECURE` and `RECURSIVE` views. A view named after the renamed column no longer gets renamed along with its SQL references.
+- **The scanned commit and `base_moved` were read from the wrong repository when `GIT_DIR` was set.** Git sets `GIT_DIR` when it runs a hook, so `puxti scan --if-changed` from a post-merge hook, or `puxti health` and the MCP staleness fields under the same variables, read HEAD and `origin/<branch>` of the hook's repository instead of the project's. The commit could be recorded as missing, and `base_moved` could describe a repository the graph never scanned. puxti now drops the variables git lists in `git rev-parse --local-env-vars` (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `git -c` settings and the like) before running git, as the shared-graph branch check already partly did, so git always reads the repository holding the project directory. A project whose git directory is reached only through `GIT_DIR` now records no commit. See [Rescan only when the project changed](docs/commands.md#rescan-only-when-the-project-changed). ([#115](https://github.com/puxti-labs/puxti/issues/115))
 - **`puxti impact --state` skipped datasets on a model that is new in the current build.** A pull request that added a model and a dataset reading it, or renamed a model and repointed the dataset at the new name, left the dataset, its charts and its dashboards out of the report, and the run passed silently. A model, seed or snapshot that exists only in the current build is now listed as `added` among the changed models, and the assets that read it, or sit downstream of it, are affected. ([#105](https://github.com/puxti-labs/puxti/issues/105))
 - **`puxti impact --state` reported a column removed from a model's SQL as affected when the model's YAML still declared it.** The changed-models line said the column was removed, yet the specs reading it passed with exit 0, because the check behind **broken** treated a YAML-declared column missing from `catalog.json` as a possibly stale catalog. When both builds have a catalog entry for the model and the base one has the column, the current catalog losing it is now an error, so those specs and the charts and dashboards on them are broken and the command exits 1. `puxti validate`, which sees one build, still warns. See [BI specs](docs/bi-specs.md#impact-of-a-dbt-change-in-ci). ([#104](https://github.com/puxti-labs/puxti/issues/104))
 
