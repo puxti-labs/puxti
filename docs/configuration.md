@@ -37,6 +37,8 @@ export DATABASE_URL=postgresql://user:password@host:5432/puxti
 
 Puxti creates its tables on first connect, so the database must already exist — create it (or reuse one) before running any command. Both backends store identical data, so every command (`scan`, `define`, `impact`, `describe`, …) and the MCP server work the same way against either.
 
+A Postgres graph is treated as the team's shared reference: `puxti scan` refuses to write to it from a git branch other than the connectors' `base_branch` (default `main`). Pass `--allow-branch` to scan anyway, for example into a per-branch database. See [Scanning a shared graph](commands.md#scanning-a-shared-graph).
+
 ---
 
 ## LLM providers (BYOK)
@@ -117,7 +119,7 @@ connectors:
     specs_dir: bi
 ```
 
-Every connector accepts `project_dir`, `repo`, `base_branch` (default `main`) and `repo_subdir`. Set `repo_subdir` when the project lives in a subdirectory of its repo, so the file paths in generated PRs are relative to the repo root. For `capture`, the `--repo-subdir` flag overrides it on the dbt connector.
+Every connector accepts `project_dir`, `repo`, `base_branch` (default `main`) and `repo_subdir`. `base_branch` is the branch generated PRs target, and the branch `puxti scan` must run from to write to a shared Postgres graph. Set `repo_subdir` when the project lives in a subdirectory of its repo, so the file paths in generated PRs are relative to the repo root. For `capture`, the `--repo-subdir` flag overrides it on the dbt connector.
 
 With this in place:
 - `--repo` is no longer required for `capture`, `redefine`, or `health`

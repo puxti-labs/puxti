@@ -1,9 +1,13 @@
 """`puxti scan` — bootstrap the Knowledge Graph from the configured producers."""
 
 import logging
+import os
+import subprocess
+from pathlib import Path
 from typing import Optional
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 
 from puxti.cli._app import app
@@ -20,11 +24,13 @@ from puxti.core.staleness import (
     checkout_head,
     connector_project,
     fingerprint_all,
+    graph_kind,
     scan_checkout,
 )
 from puxti.llm import COST_UNKNOWN_HINT
 from puxti.models import EntityType, ScanRun
 from puxti.settings import settings
+from puxti.workspace import WorkspaceConfig
 
 #: Exit code for `scan --if-changed --dry-run` when a rescan is needed, so CI
 #: can tell "stale" from "up to date" (0) and from an error (1).
@@ -55,6 +61,11 @@ def scan(
         help="Skip the scan (exit 0) when no connector's inputs changed since the last "
         "completed scan. With --dry-run, exit 3 when a rescan is needed.",
     ),
+    allow_branch: bool = typer.Option(
+        False,
+        "--allow-branch",
+        help="Scan into a shared Postgres graph from a branch other than base_branch.",
+    ),
 ) -> None:
     """Populate the Knowledge Graph so puxti can propagate changes safely.
 
@@ -79,6 +90,10 @@ def scan(
     files) with the last completed scan, and skips when all of them match. Use it from a git
     hook or CI.
 
+    A shared Postgres graph (DATABASE_URL) is the team's reference, so scan
+    refuses to write to it from any branch other than a connector's base_branch
+    (default main). --allow-branch overrides this; --dry-run is always allowed.
+
     Nothing is written to the Knowledge Graph without your explicit confirmation.
     Run this before using `puxti redefine`.
     """
@@ -90,6 +105,7 @@ def scan(
             interactive=interactive,
             dry_run=dry_run,
             if_changed=if_changed,
+            allow_branch=allow_branch,
         ),
         command="scan",
     )
@@ -154,6 +170,7 @@ async def _run_scan(
     interactive: bool,
     dry_run: bool = False,
     if_changed: bool = False,
+    allow_branch: bool = False,
 ) -> None:
     project_dir = dbt_project_dir or settings.dbt_project_dir
     ws = _load_workspace()
@@ -167,6 +184,14 @@ async def _run_scan(
         )
         raise typer.Exit(1)
 
+    # A write to a shared graph is checked against the git branch before the
+    # graph is opened for writing: even a connect can create the schema.
+    # --if-changed first checks staleness read-only, so an up-to-date graph
+    # skips quietly from any branch.
+    guarded = not dry_run and not allow_branch and graph_kind(KnowledgeGraph()) == "shared"
+    if guarded and not if_changed:
+        _guard_shared_graph(ws, connectors)
+
     # Fingerprinted before scanning, so an edit made mid-scan reads as a change
     # on the next --if-changed run instead of being recorded as scanned.
     # A plain dry run neither checks nor records, so it skips the hashing.
@@ -175,15 +200,21 @@ async def _run_scan(
     # files that were fingerprinted.
     heads = {} if dry_run else {c.name: checkout_head(c) for c in connectors}
     fingerprints = fingerprint_all(connectors) if if_changed or not dry_run else []
-    checkouts = {} if dry_run else {
-        c.name: scan_checkout(c, fp, heads[c.name]) for c, fp in fingerprints if fp is not None
-    }
+    checkouts = (
+        {}
+        if dry_run
+        else {
+            c.name: scan_checkout(c, fp, heads[c.name]) for c, fp in fingerprints if fp is not None
+        }
+    )
 
     rescan_needed = False
     if if_changed:
-        if not await _report_staleness(fingerprints, read_only=dry_run):
+        if not await _report_staleness(fingerprints, read_only=dry_run or guarded):
             return
         rescan_needed = True
+        if guarded:
+            _guard_shared_graph(ws, connectors)
 
     scanner = SemanticScanner()
 
@@ -256,6 +287,132 @@ async def _run_scan(
         await _record_scan_runs(graph, fingerprints, incomplete, checkouts)
     finally:
         await graph.close()
+
+
+class _GitError(Exception):
+    """git is missing, or refused to run in a directory for a reason other than
+    the directory not being a repository."""
+
+
+# Variables that point git at a repository other than the one holding its
+# working directory. A git hook sets GIT_DIR, so `puxti scan` run from one
+# would otherwise check the hook's repository instead of the project's.
+_GIT_LOCATION_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in `cwd`, against the repository holding it, with untranslated
+    messages so its diagnostics can be matched. Raises _GitError when git itself
+    cannot run."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    env["LC_ALL"] = "C"
+    try:
+        return subprocess.run(
+            ["git", "--no-optional-locks", *args],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except FileNotFoundError as exc:
+        raise _GitError("git is not installed") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _GitError(f"git failed: {exc}") from exc
+
+
+def _base_branches(ws: WorkspaceConfig) -> list[str]:
+    """The base_branch of every configured connector, or main with none."""
+    branches = sorted({str(cfg.base_branch or "main") for _, cfg in ws.configured()})
+    return branches or ["main"]
+
+
+def _project_dirs(connectors: list[BaseConnector]) -> list[Path]:
+    """The existing directories the connectors read from (project_dir, or an
+    Airflow connector's dags_dir), the current directory for a connector with
+    neither. A missing directory is left to the connector to report."""
+    dirs: list[Path] = []
+    for connector in connectors:
+        root = connector.config.get("project_dir") or connector.config.get("dags_dir")
+        path = Path(root or ".").resolve()
+        if path.is_dir() and path not in dirs:
+            dirs.append(path)
+    return dirs
+
+
+def _checkout_problem(path: Path, bases: list[str]) -> str | None:
+    """Why the git checkout at `path` is not on a base branch, or None when it
+    is. A detached HEAD (common in CI) counts as a base branch when its commit
+    is in origin/<base_branch>'s history. Raises _GitError when git cannot
+    tell, and returns None with a warning outside a git repository."""
+    top = _git(path, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        if "not a git repository" in top.stderr:
+            err_console.print(
+                f"[yellow]Warning:[/yellow] {escape(str(path))} is not in a git repository, "
+                "so scan cannot check that it runs from the base branch "
+                f"({escape(', '.join(bases))}) before writing to the shared Postgres graph."
+            )
+            return None
+        detail = top.stderr.strip().splitlines()[0] if top.stderr.strip() else "unknown error"
+        raise _GitError(f"git cannot read {path}: {detail}")
+    repo = top.stdout.strip()
+
+    branch = _git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if branch.returncode == 0:
+        name = branch.stdout.strip()
+        return None if name in bases else f"branch {name!r} in {repo}"
+
+    head = _git(path, "rev-parse", "--short=12", "HEAD").stdout.strip() or "unknown"
+    missing = []
+    for base in bases:
+        ref = f"refs/remotes/origin/{base}"
+        if _git(path, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
+            missing.append(f"origin/{base}")
+        elif _git(path, "merge-base", "--is-ancestor", "HEAD", ref).returncode == 0:
+            return None
+    note = f"; {', '.join(missing)} not fetched" if missing else ""
+    return f"a detached HEAD ({head}) in {repo} that is not on {' or '.join(bases)}{note}"
+
+
+def _guard_shared_graph(ws: WorkspaceConfig, connectors: list[BaseConnector]) -> None:
+    """Refuse to scan a shared graph unless every scanned project's checkout is
+    on a base branch."""
+    bases = _base_branches(ws)
+    try:
+        problems = [p for d in _project_dirs(connectors) if (p := _checkout_problem(d, bases))]
+    except _GitError as exc:
+        err_console.print(
+            f"[red]Error:[/red] cannot check the git branch before writing to the shared "
+            f"Postgres graph (DATABASE_URL): {escape(str(exc))}.\n"
+            "Fix git access, or pass --allow-branch to scan without the check."
+        )
+        raise typer.Exit(1) from exc
+    if not problems:
+        return
+
+    err_console.print(
+        f"[red]Error:[/red] refusing to scan from {escape(', '.join(problems))} into the "
+        "shared Postgres graph (DATABASE_URL).\n"
+        f"The shared graph is the team's reference, refreshed from {escape(' or '.join(bases))}. "
+        "A scan from another branch would write that branch's entities, lineage and "
+        "definitions into it, and replace the base branch's scan record.\n"
+        "Check out the base branch, run `puxti scan --dry-run` to only estimate, or "
+        "pass --allow-branch to scan anyway (for example into a per-branch database)."
+    )
+    raise typer.Exit(1)
 
 
 async def _reference_index(connectors: list[BaseConnector]) -> dict[str, str] | None:

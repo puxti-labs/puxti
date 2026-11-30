@@ -39,6 +39,18 @@ With a `bi` connector configured, scan also reads the BI spec folder: datasets, 
 | `--interactive` / `-i` | No | Confirm each definition one by one (slower, higher accuracy) |
 | `--dry-run` | No | Estimate token count and cost without running the scan |
 | `--if-changed` | No | Skip the scan (exit 0) when no connector's inputs changed since the last completed scan. With `--dry-run`, exit 3 when a rescan is needed |
+| `--allow-branch` | No | Scan into a shared Postgres graph from a branch other than `base_branch`. See [Scanning a shared graph](#scanning-a-shared-graph) |
+
+### Scanning a shared graph
+
+A Postgres graph (`DATABASE_URL`) is the team's reference, refreshed by CI from the base branch. A scan from a feature branch would write that branch's entities, lineage and definitions into it and replace the base branch's scan record, so the next `scan --if-changed` in CI would rescan from scratch. To prevent that, `puxti scan` against a Postgres graph checks the git branch of every scanned project's directory (its `project_dir`, an Airflow connector's `dags_dir`, or the current directory) and exits 1, before writing, when one is not on a base branch.
+
+- The base branch is the `base_branch` of the configured connectors in `.puxti.yml`, `main` when none sets one. When connectors set different values, any of them counts. Without a `.puxti.yml` the base branch is `main`, so a repository whose default branch is another one needs a `.puxti.yml` that sets `base_branch`.
+- A detached HEAD, common on CI builds, counts as the base branch when its commit is in the history of `origin/<base_branch>`, so a main-branch build still passes after newer commits land. A pull request build's merge commit is not, so it is refused, and so is any detached HEAD when `origin/<base_branch>` was not fetched.
+- Outside a git repository the branch cannot be checked: the scan runs and prints a warning. When git is not installed, or refuses the repository (for example a `safe.directory` ownership check in a container), the scan exits 1 with git's reason.
+- `--dry-run` and `--if-changed --dry-run` never write, so they are always allowed. `--if-changed` first checks staleness without writing: an up-to-date graph skips from any branch, and a stale one is refused from a feature branch.
+- `--allow-branch` skips the check, for example when each branch scans into its own database.
+- A SQLite graph is local to the machine and is never checked.
 
 ### Rescan only when the project changed
 
@@ -60,6 +72,8 @@ A changed project still stops at the usual confirmation prompts. Run the scan fr
 # .git/hooks/post-merge (chmod +x): rescan after a pull that changed the project
 dbt parse --project-dir path/to/dbt --quiet && puxti scan --if-changed
 ```
+
+With a shared Postgres graph, this hook only rescans on the base branch. On a feature branch with changes it exits 1, since a scan from there would write the branch into the team's graph. See [Scanning a shared graph](#scanning-a-shared-graph).
 
 In CI, where nobody can answer the prompts, use `--dry-run` as a staleness check. It exits 0 when the Knowledge Graph is up to date, 3 when a rescan is needed (after printing the cost estimate), and 1 on an error. It needs the same `DATABASE_URL` as the graph it checks, and only reads it: the check creates no file, table or migration, so a read-only database role works.
 
