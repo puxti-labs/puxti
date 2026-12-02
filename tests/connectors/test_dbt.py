@@ -1779,3 +1779,72 @@ async def test_column_rename_versioned_source_matches_ref_by_model_name(tmp_path
         "models/jaffle_shop/orders.sql",
         "models/jaffle_shop/report.sql",
     ]
+
+
+# ── Rename edge-case matrix (#52) ─────────────────────────────────────────────
+
+
+def test_rename_matrix_preserves_comments_and_string_literals():
+    sql = (
+        "-- order_date in line comment\n"
+        "/* order_date in block comment */\n"
+        "select order_date, 'order_date' as label from {{ ref('orders') }}"
+    )
+    out = _rename_column_in_sql(sql, "order_date", "placed_at")
+    assert "-- order_date in line comment" in out
+    assert "/* order_date in block comment */" in out
+    assert "'order_date' as label" in out
+    assert "select placed_at," in out
+
+
+def test_rename_matrix_case_mixing():
+    sql = "select ORDER_DATE, Order_Date, order_date from {{ ref('orders') }}"
+    out = _rename_column_in_sql(sql, "order_date", "placed_at")
+    assert out == "select PLACED_AT, placed_at, placed_at from {{ ref('orders') }}"
+
+
+def test_rename_matrix_select_star_unchanged():
+    sql = "select * from {{ ref('orders') }}"
+    out = _rename_column_in_sql(sql, "order_date", "placed_at")
+    assert out == sql
+
+
+def test_rename_matrix_mixed_bare_and_qualified_refs():
+    sql = (
+        "select order_date, o.order_date, other.order_date "
+        "from {{ ref('orders') }} as o "
+        "join {{ ref('other_table') }} as other on o.id = other.id"
+    )
+    out = _rename_column_in_sql(sql, "order_date", "placed_at")
+    assert "select placed_at, o.order_date, other.order_date" in out
+
+
+def test_rename_matrix_cte_and_subquery_references():
+    sql = (
+        "with base as (\n"
+        "    select order_date from {{ ref('orders') }}\n"
+        ")\n"
+        "select sub.order_date from (select order_date from base) sub"
+    )
+    out = _rename_column_in_sql(sql, "order_date", "placed_at")
+    assert "select placed_at from {{ ref('orders') }}" in out
+    assert "(select placed_at from base) sub" in out
+    assert "sub.order_date" in out
+
+
+async def test_rename_matrix_jinja_macro_call_goes_to_unverified(tmp_path):
+    connector = _write_manifest_project(tmp_path, {
+        "model.jaffle_shop.orders": ("orders", [], "select order_date from raw"),
+        "model.jaffle_shop.report": (
+            "report",
+            [],
+            "select {{ date_trunc_day('order_date') }} from {{ ref('orders') }}",
+        ),
+    })
+    event = _rename_event().model_copy(update={"affected_entity_ids": []})
+
+    diffs, unverified = await connector.generate_changes(event)
+
+    assert [d.file_path for d in diffs] == ["models/jaffle_shop/orders.sql"]
+    assert any(u.entity_id == "model.jaffle_shop.report" for u in unverified)
+
