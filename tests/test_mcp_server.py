@@ -157,11 +157,11 @@ async def test_definition_history_returns_all_versions():
     entity = _mock_entity("model.jaffle_shop.orders", "orders")
     v1 = Definition(
         entity_id="model.jaffle_shop.orders", description="First definition.",
-        version=1, created_by="llm",
+        version=1, created_by="llm_inferred",
     )
     v2 = Definition(
         entity_id="model.jaffle_shop.orders", description="Updated definition.",
-        version=2, created_by="user",
+        version=2, created_by="user_created",
     )
     graph = _mock_graph(entity=entity, history=[v1, v2])
     with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
@@ -171,7 +171,7 @@ async def test_definition_history_returns_all_versions():
     assert result["history"][0]["version"] == 1
     assert result["history"][0]["description"] == "First definition."
     assert result["history"][1]["version"] == 2
-    assert result["history"][1]["created_by"] == "user"
+    assert result["history"][1]["created_by"] == "user_created"
 
 
 # ── describe_entity ───────────────────────────────────────────────────────────
@@ -204,14 +204,14 @@ async def test_describe_entity_with_definition_and_edges():
         entity_id="model.jaffle_shop.orders",
         description="One row per settled order.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     edge = SemanticEdge(
         from_entity_id="model.jaffle_shop.customers",
         to_entity_id="model.jaffle_shop.orders",
         type=EdgeType.DERIVED_FROM,
         description="customers derived from orders",
-        created_by="scan",
+        created_by="llm_inferred",
     )
     graph = _mock_graph(entity=entity, definition=definition, edges=[edge])
     with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
@@ -238,7 +238,7 @@ async def test_describe_entity_outgoing_edge_direction():
         to_entity_id="model.jaffle_shop.customers",
         type=EdgeType.FEEDS,
         description="orders feeds customers",
-        created_by="scan",
+        created_by="llm_inferred",
     )
     graph = _mock_graph(entity=entity, edges=[edge])
     with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
@@ -258,7 +258,7 @@ async def test_describe_entity_proposed_is_flagged_not_bound():
         entity_id="metric.proposed.nrr",
         description="Net revenue retention, net of churn.",
         version=1,
-        created_by="user",
+        created_by="user_created",
     )
     graph = _mock_graph(entity=entity, definition=definition, edges=[])
     with patch("puxti.mcp_server._graph_connect", new=AsyncMock(return_value=graph)):
@@ -306,7 +306,7 @@ async def _search_graph():
     )
     await graph.upsert_definition(
         Definition(entity_id="metric.jaffle_shop.average_order_value", version=1,
-                   created_by="user", description="\nRevenue per order.\nExcludes refunds.")
+                   created_by="user_created", description="\nRevenue per order.\nExcludes refunds.")
     )
     return graph
 

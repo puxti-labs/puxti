@@ -37,7 +37,7 @@ EDGE_ORDERS_REVENUE = SemanticEdge(
     to_entity_id=REVENUE.id,
     type=EdgeType.DERIVED_FROM,
     description="gross_revenue is derived from orders",
-    created_by="scan",
+    created_by="llm_inferred",
 )
 
 EDGE_CUSTOMERS_ORDERS = SemanticEdge(
@@ -45,7 +45,7 @@ EDGE_CUSTOMERS_ORDERS = SemanticEdge(
     to_entity_id=ORDERS.id,
     type=EdgeType.DERIVED_FROM,
     description="customer metrics are derived from orders",
-    created_by="scan",
+    created_by="llm_inferred",
 )
 
 
@@ -215,7 +215,7 @@ def test_apply_assessments_update():
     )
     assert len(updated_edges) == 1
     assert updated_edges[0].description == new_desc
-    assert updated_edges[0].created_by == "correct"
+    assert updated_edges[0].created_by == "user_created"
     assert removed_pairs == []
     assert updated_pairs == [(ORDERS.id, REVENUE.id)]
 

@@ -26,7 +26,7 @@ from puxti.core.redefine import (
     redefine_user_message,
 )
 from puxti.llm import COST_UNKNOWN_HINT, get_backend
-from puxti.models import ChangeEvent, ChangeStatus, ChangeType
+from puxti.models import ChangeEvent, ChangeStatus, ChangeType, Provenance
 from puxti.settings import settings
 
 
@@ -336,7 +336,7 @@ async def _run_redefine(
             entity_id=entity,
             description=description,
             version=(existing_definition.version + 1) if existing_definition else 1,
-            created_by="user",
+            created_by=Provenance.USER_CREATED,
         )
 
         event = ChangeEvent(

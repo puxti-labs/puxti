@@ -440,7 +440,7 @@ async def test_passthrough_diffs_includes_graph_definition_in_prompt(tmp_path):
         entity_id=ORDERS_ENTITY.id,
         description="One row per order from the source system.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     mock_graph = MagicMock()
     mock_graph.get_latest_definition = AsyncMock(return_value=mock_definition)

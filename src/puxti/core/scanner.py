@@ -21,7 +21,7 @@ from puxti.connectors.base import BaseConnector
 from puxti.core.graph import GraphStore
 from puxti.core.resolution import resolve_edges
 from puxti.llm import LLMBackend, get_backend, strip_markdown_fences
-from puxti.models import Definition, EdgeType, Entity, SemanticEdge
+from puxti.models import Definition, EdgeType, Entity, Provenance, SemanticEdge
 from puxti.settings import settings
 
 _logger = logging.getLogger(__name__)
@@ -457,7 +457,7 @@ class SemanticScanner:
                     to_entity_id=to_id,
                     type=edge_type,
                     description=description.strip(),
-                    created_by="scan",
+                    created_by=Provenance.LLM_INFERRED,
                 )
             )
         return edges, False
@@ -550,7 +550,7 @@ class SemanticScanner:
                     entity_id=entity_id,
                     description=definition_text,
                     version=(existing.version + 1) if existing else 1,
-                    created_by="scan",
+                    created_by=Provenance.LLM_INFERRED,
                 )
             )
             written += 1
@@ -639,7 +639,10 @@ class SemanticScanner:
             latest = await graph.get_latest_definition(entity_id)
             if latest is not None and latest.description == text:
                 continue
-            if latest is not None and latest.created_by != "scan":
+            if latest is not None and latest.created_by not in (
+                Provenance.PARSED,
+                Provenance.LLM_INFERRED,
+            ):
                 kept.append(f"{names.get(entity_id, entity_id)} (by {latest.created_by})")
                 continue
             to_write.append((entity_id, text, latest))
@@ -655,7 +658,7 @@ class SemanticScanner:
 
         # entity_id → (text, created_by). An edited definition is the user's,
         # so a later scan keeps it instead of reverting it to the YAML.
-        confirmed: dict[str, tuple[str, str]] = {}
+        confirmed: dict[str, tuple[str, Provenance]] = {}
         if interactive:
             total = len(to_write)
             for i, (entity_id, text, _) in enumerate(to_write, 1):
@@ -673,11 +676,11 @@ class SemanticScanner:
                 )
                 # Only an explicit "y" confirms — blank input skips, never accepts.
                 if choice == "y":
-                    confirmed[entity_id] = (text, "scan")
+                    confirmed[entity_id] = (text, Provenance.PARSED)
                 elif choice == "e":
                     edited = console.input("  Enter definition: ").strip()
                     if edited:
-                        confirmed[entity_id] = (edited, "user")
+                        confirmed[entity_id] = (edited, Provenance.USER_CREATED)
         else:
             table = Table(title="Metric definitions from the project YAML")
             table.add_column("Metric", style="bold")
@@ -697,7 +700,9 @@ class SemanticScanner:
             )
             # Only an explicit "y" confirms — blank input skips, never accepts.
             if choice == "y":
-                confirmed = {entity_id: (text, "scan") for entity_id, text, _ in to_write}
+                confirmed = {
+                    entity_id: (text, Provenance.PARSED) for entity_id, text, _ in to_write
+                }
 
         for entity_id, text, latest in to_write:
             if entity_id not in confirmed:

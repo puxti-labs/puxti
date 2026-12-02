@@ -30,16 +30,16 @@ def _seed(db_path):
         for e in (source, orders, nrr):
             await kg.upsert_entity(e)
         await kg.upsert_definition(Definition(
-            entity_id=orders.id, description="One row per order.", version=1, created_by="scan"))
+            entity_id=orders.id, description="One row per order.", version=1, created_by="llm_inferred"))
         await kg.upsert_definition(Definition(
-            entity_id=nrr.id, description="Net revenue retention.", version=1, created_by="user"))
+            entity_id=nrr.id, description="Net revenue retention.", version=1, created_by="user_created"))
         # lineage: orders depends on the raw source
         await kg.upsert_edge(Edge(from_entity_id=orders.id, to_entity_id=source.id,
                                   type=EdgeType.DEPENDS_ON, connector="dbt"))
         # semantic: the proposed metric derives from orders
         await kg.upsert_semantic_edge(SemanticEdge(
             from_entity_id=nrr.id, to_entity_id=orders.id, type=EdgeType.DERIVED_FROM,
-            description="nrr derived from orders", created_by="user"))
+            description="nrr derived from orders", created_by="user_created"))
         await kg.close()
     asyncio.run(seed())
 

@@ -41,7 +41,7 @@ def test_describe_overview_shows_entities():
         entity_id="model.jaffle_shop.orders",
         description="One row per settled order.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -72,11 +72,11 @@ def test_describe_project_filter_shows_only_matching_project():
     )
     def_a = Definition(
         entity_id="model.proj_a.orders", description="Orders for project A.",
-        version=1, created_by="scan",
+        version=1, created_by="llm_inferred",
     )
     def_b = Definition(
         entity_id="model.proj_b.sales", name="sales", description="Sales for project B.",
-        version=1, created_by="scan",
+        version=1, created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -105,7 +105,7 @@ def test_describe_project_filter_exits_when_project_not_found():
         source_connector="dbt", project="proj_a",
     )
     definition = Definition(
-        entity_id="model.proj_a.orders", description="Orders.", version=1, created_by="scan",
+        entity_id="model.proj_a.orders", description="Orders.", version=1, created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -146,14 +146,14 @@ def test_describe_single_entity_shows_definition_and_edges():
         entity_id="model.jaffle_shop.orders",
         description="One row per settled order.",
         version=2,
-        created_by="correct",
+        created_by="user_created",
     )
     edge = SemanticEdge(
         from_entity_id="model.jaffle_shop.customers",
         to_entity_id="model.jaffle_shop.orders",
         type=EdgeType.DERIVED_FROM,
         description="customer metrics derived from orders",
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()

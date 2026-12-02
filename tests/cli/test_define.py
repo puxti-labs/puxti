@@ -54,7 +54,7 @@ def test_define_creates_proposed_entity_and_definition(tmp_path):
     assert entity.status == EntityStatus.PROPOSED
     assert definition is not None
     assert definition.version == 1
-    assert definition.created_by == "user"
+    assert definition.created_by == "user_created"
 
 
 def test_define_derived_from_writes_edge(tmp_path):
