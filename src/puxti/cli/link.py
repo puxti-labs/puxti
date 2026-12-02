@@ -5,7 +5,7 @@ import typer
 from puxti.cli._app import app
 from puxti.cli._shared import _parse_entity_id, _run, console, err_console
 from puxti.core.graph import KnowledgeGraph
-from puxti.models import EdgeType, Entity, SemanticEdge
+from puxti.models import EdgeType, Entity, Provenance, SemanticEdge
 
 
 @app.command()
@@ -85,7 +85,7 @@ async def _run_link(from_entity: str, to_entity: str, description: str) -> None:
                 to_entity_id=to_entity,
                 type=EdgeType.FEEDS,
                 description=description,
-                created_by="user",
+                created_by=Provenance.USER_CREATED,
             )
         )
     finally:

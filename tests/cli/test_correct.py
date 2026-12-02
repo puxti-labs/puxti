@@ -34,7 +34,7 @@ def test_correct_cancels_on_blank_definition():
         entity_id="model.jaffle_shop.orders",
         description="Old definition.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -59,7 +59,7 @@ def test_correct_cancels_when_definition_unchanged():
         entity_id="model.jaffle_shop.orders",
         description="Exactly this definition.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -87,7 +87,7 @@ def test_correct_project_flag_rejects_wrong_project():
         entity_id="model.jaffle_shop.orders",
         description="Orders model.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     entity_obj = Entity(
         id="model.jaffle_shop.orders",
@@ -120,7 +120,7 @@ def test_correct_project_flag_passes_matching_project():
         entity_id="model.jaffle_shop.orders",
         description="Orders model.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     entity_obj = Entity(
         id="model.jaffle_shop.orders",
@@ -157,7 +157,7 @@ def test_correct_happy_path_no_edges_classified_as_correction():
         entity_id="model.jaffle_shop.orders",
         description="Old inaccurate definition.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -187,7 +187,7 @@ def test_correct_happy_path_no_edges_classified_as_correction():
     written_def = mock_graph.upsert_definition.call_args[0][0]
     assert written_def.description == "Corrected accurate definition."
     assert written_def.version == 2
-    assert written_def.created_by == "correct"
+    assert written_def.created_by == "user_created"
 
     mock_graph.write_correction.assert_called_once()
     correction_event = mock_graph.write_correction.call_args[0][0]
@@ -204,14 +204,14 @@ def test_correct_real_change_does_not_write_to_kg():
         entity_id="model.jaffle_shop.orders",
         description="Orders includes all transactions.",
         version=2,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     edge = SemanticEdge(
         from_entity_id="model.jaffle_shop.revenue",
         to_entity_id="model.jaffle_shop.orders",
         type=EdgeType.DERIVED_FROM,
         description="revenue derived from orders",
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -264,7 +264,7 @@ def test_correct_real_change_runs_redefine_after_explicit_confirmation():
         entity_id="model.jaffle_shop.orders",
         description="Orders includes all transactions.",
         version=2,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -317,7 +317,7 @@ def _run_correct_into_real_redefine(input_):
         entity_id="model.jaffle_shop.orders",
         description="Orders includes all transactions.",
         version=2,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     correct_graph = MagicMock()
     correct_graph.connect = AsyncMock()
@@ -419,7 +419,7 @@ def test_correct_real_change_requires_repo_to_run_redefine_now():
         entity_id="model.jaffle_shop.orders",
         description="Orders includes all transactions.",
         version=2,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -462,7 +462,7 @@ def test_correct_cancels_at_final_confirm():
         entity_id="model.jaffle_shop.orders",
         description="Old definition.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()
@@ -502,14 +502,14 @@ def test_correct_blank_at_edge_assessment_keeps_edge_unchanged():
         entity_id="model.jaffle_shop.orders",
         description="Old definition.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
     edge = SemanticEdge(
         from_entity_id="model.jaffle_shop.revenue",
         to_entity_id="model.jaffle_shop.orders",
         type=EdgeType.DERIVED_FROM,
         description="revenue derived from orders",
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()

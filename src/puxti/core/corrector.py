@@ -17,7 +17,7 @@ import json
 import logging
 
 from puxti.llm import LLMBackend, get_backend, strip_markdown_fences
-from puxti.models import EdgeAssessment, EdgeType, SemanticEdge
+from puxti.models import EdgeAssessment, EdgeType, Provenance, SemanticEdge
 
 _logger = logging.getLogger(__name__)
 
@@ -171,7 +171,7 @@ class SemanticCorrector:
                         to_entity_id=edge.to_entity_id,
                         type=EdgeType(edge.type.value),
                         description=assessment.updated_description or edge.description,
-                        created_by="correct",
+                        created_by=Provenance.USER_CREATED,
                     )
                 )
 

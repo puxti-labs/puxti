@@ -34,6 +34,7 @@ from puxti.core.graph import (
     scan_run_values,
 )
 from puxti.models import (
+    LEGACY_PROVENANCE_MAP,
     ChangeEvent,
     CorrectionEvent,
     Definition,
@@ -41,6 +42,7 @@ from puxti.models import (
     Entity,
     EntityStatus,
     EntityType,
+    Provenance,
     ScanRun,
     SemanticEdge,
 )
@@ -154,6 +156,17 @@ class PostgresKnowledgeGraph:
             # Older runs keep NULL: their parts and checkout were never recorded.
             await self._conn.execute(
                 f"ALTER TABLE scan_runs ADD COLUMN IF NOT EXISTS {column} TEXT"
+            )
+        for old_val, new_val in LEGACY_PROVENANCE_MAP.items():
+            await self._conn.execute(
+                "UPDATE definitions SET created_by = $1 WHERE created_by = $2",
+                new_val.value,
+                old_val,
+            )
+            await self._conn.execute(
+                "UPDATE semantic_edges SET created_by = $1 WHERE created_by = $2",
+                new_val.value,
+                old_val,
             )
 
     @_serialized
@@ -349,7 +362,7 @@ class PostgresKnowledgeGraph:
                     entity_id=real_id,
                     description=proposed_def.description,
                     version=(existing.version + 1) if existing else 1,
-                    created_by="user",
+                    created_by=Provenance.USER_CREATED,
                 )
                 await self._conn.execute(
                     """

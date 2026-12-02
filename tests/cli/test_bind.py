@@ -28,7 +28,7 @@ def _seed_proposed_and_target(db_path):
                 entity_id="metric.proposed.nrr",
                 description="net revenue retention",
                 version=1,
-                created_by="user",
+                created_by="user_created",
             )
         )
         await kg.upsert_entity(
