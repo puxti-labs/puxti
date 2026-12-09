@@ -594,7 +594,7 @@ async def test_scan_auto_increments_version_for_existing_definition():
         entity_id=ORDERS_ENTITY.id,
         description="Old definition.",
         version=2,
-        created_by="user",
+        created_by="user_created",
     )
     backend = _make_backend({})
     backend.complete = AsyncMock(side_effect=[
@@ -833,7 +833,7 @@ async def test_confirm_edges_blank_input_cancels():
         to_entity_id=ORDERS_ENTITY.id,
         type=EdgeType.DERIVED_FROM,
         description="CLV from orders.",
-        created_by="scan",
+        created_by="llm_inferred",
     )
     console = _make_console(inputs=[""])  # blank at "Confirm all edges?"
 
@@ -963,7 +963,7 @@ async def test_scan_writes_seed_definitions_after_confirmation():
 
     written = {c.args[0].entity_id: c.args[0] for c in graph.upsert_definition.call_args_list}
     assert written[AOV_METRIC.id].description == AOV_TEXT
-    assert written[AOV_METRIC.id].created_by == "scan"
+    assert written[AOV_METRIC.id].created_by == "parsed"
     assert written[AOV_METRIC.id].version == 1
     assert result.definitions_written == 3
 
@@ -982,7 +982,7 @@ async def test_seed_definitions_skipped_when_not_confirmed():
 async def test_seed_definition_unchanged_is_not_rewritten():
     graph = await _real_graph()
     await graph.upsert_definition(Definition(
-        entity_id=AOV_METRIC.id, description=AOV_TEXT, version=1, created_by="scan",
+        entity_id=AOV_METRIC.id, description=AOV_TEXT, version=1, created_by="llm_inferred",
     ))
     console = _make_console()
     written = await SemanticScanner(backend=_make_backend({}))._write_seed_definitions(
@@ -997,7 +997,7 @@ async def test_seed_definition_unchanged_is_not_rewritten():
 async def test_seed_definition_changed_yaml_writes_new_version():
     graph = await _real_graph()
     await graph.upsert_definition(Definition(
-        entity_id=AOV_METRIC.id, description="Old YAML text.", version=1, created_by="scan",
+        entity_id=AOV_METRIC.id, description="Old YAML text.", version=1, created_by="llm_inferred",
     ))
     written = await SemanticScanner(backend=_make_backend({}))._write_seed_definitions(
         {AOV_METRIC.id: AOV_TEXT}, [AOV_METRIC], graph, False, _make_console(inputs=["y"])
@@ -1013,7 +1013,7 @@ async def test_seed_definition_never_overwrites_user_definition():
     graph = await _real_graph()
     await graph.upsert_definition(Definition(
         entity_id=AOV_METRIC.id, description="Net revenue per order, as finance defines it.",
-        version=1, created_by="user",
+        version=1, created_by="user_created",
     ))
     console = _make_console()
     written = await SemanticScanner(backend=_make_backend({}))._write_seed_definitions(
@@ -1021,12 +1021,12 @@ async def test_seed_definition_never_overwrites_user_definition():
     )
     latest = await graph.get_latest_definition(AOV_METRIC.id)
     assert written == 0
-    assert latest.created_by == "user"
+    assert latest.created_by == "user_created"
     assert latest.version == 1
     console.input.assert_not_called()
     printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
     assert "Kept 1 metric definition(s) written outside scan" in printed
-    assert "average_order_value (by user)" in printed
+    assert "average_order_value (by user_created)" in printed
     await graph.close()
 
 
@@ -1048,8 +1048,59 @@ async def test_seed_definitions_interactive_confirms_each_and_keeps_edits():
 
     assert written == 2
     aov = await graph.get_latest_definition(AOV_METRIC.id)
-    assert (aov.description, aov.created_by) == (AOV_TEXT, "scan")
+    assert (aov.description, aov.created_by) == (AOV_TEXT, "parsed")
     orders = await graph.get_latest_definition(other.id)
-    assert (orders.description, orders.created_by) == ("Orders net of cancellations.", "user")
+    assert (orders.description, orders.created_by) == (
+        "Orders net of cancellations.",
+        "user_created",
+    )
     assert await graph.get_latest_definition(third.id) is None
+    await graph.close()
+
+
+async def test_scan_interactive_edit_preserves_user_created_provenance():
+    backend = _make_backend({})
+    backend.complete = AsyncMock(side_effect=[
+        _make_llm_response({"definition": "Suggested orders definition."}),
+        _make_llm_response({"definition": "Suggested customers definition."}),
+        _make_llm_response({"edges": []}),
+    ])
+    scanner = SemanticScanner(backend=backend)
+    graph = _make_graph()
+    connector = _make_connector(entities=[ORDERS_ENTITY, CUSTOMERS_ENTITY])
+    # y = accept orders as inferred, e = edit customers
+    console = _make_console(inputs=["y", "e", "Customers curated by hand."])
+
+    result = await scanner.scan(connector, graph, interactive=True, console=console)
+
+    written = {c.args[0].entity_id: c.args[0] for c in graph.upsert_definition.call_args_list}
+    assert result.definitions_written == 2
+    assert (written[ORDERS_ENTITY.id].description, written[ORDERS_ENTITY.id].created_by) == (
+        "Suggested orders definition.",
+        "llm_inferred",
+    )
+    assert (written[CUSTOMERS_ENTITY.id].description, written[CUSTOMERS_ENTITY.id].created_by) == (
+        "Customers curated by hand.",
+        "user_created",
+    )
+
+
+async def test_seed_definition_never_overwrites_capture_user_confirmed_definition():
+    graph = await _real_graph()
+    await graph.upsert_definition(Definition(
+        entity_id=AOV_METRIC.id,
+        description="Enriched AOV definition captured from PR.",
+        version=1,
+        created_by="user_confirmed",
+    ))
+    console = _make_console()
+    written = await SemanticScanner(backend=_make_backend({}))._write_seed_definitions(
+        {AOV_METRIC.id: AOV_TEXT}, [AOV_METRIC], graph, False, console
+    )
+    latest = await graph.get_latest_definition(AOV_METRIC.id)
+    assert written == 0
+    assert latest is not None
+    assert latest.created_by == "user_confirmed"
+    assert latest.version == 1
+    console.input.assert_not_called()
     await graph.close()
