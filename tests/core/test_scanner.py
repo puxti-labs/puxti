@@ -1050,6 +1050,57 @@ async def test_seed_definitions_interactive_confirms_each_and_keeps_edits():
     aov = await graph.get_latest_definition(AOV_METRIC.id)
     assert (aov.description, aov.created_by) == (AOV_TEXT, "parsed")
     orders = await graph.get_latest_definition(other.id)
-    assert (orders.description, orders.created_by) == ("Orders net of cancellations.", "user_created")
+    assert (orders.description, orders.created_by) == (
+        "Orders net of cancellations.",
+        "user_created",
+    )
     assert await graph.get_latest_definition(third.id) is None
+    await graph.close()
+
+
+async def test_scan_interactive_edit_preserves_user_created_provenance():
+    backend = _make_backend({})
+    backend.complete = AsyncMock(side_effect=[
+        _make_llm_response({"definition": "Suggested orders definition."}),
+        _make_llm_response({"definition": "Suggested customers definition."}),
+        _make_llm_response({"edges": []}),
+    ])
+    scanner = SemanticScanner(backend=backend)
+    graph = _make_graph()
+    connector = _make_connector(entities=[ORDERS_ENTITY, CUSTOMERS_ENTITY])
+    # y = accept orders as inferred, e = edit customers
+    console = _make_console(inputs=["y", "e", "Customers curated by hand."])
+
+    result = await scanner.scan(connector, graph, interactive=True, console=console)
+
+    written = {c.args[0].entity_id: c.args[0] for c in graph.upsert_definition.call_args_list}
+    assert result.definitions_written == 2
+    assert (written[ORDERS_ENTITY.id].description, written[ORDERS_ENTITY.id].created_by) == (
+        "Suggested orders definition.",
+        "llm_inferred",
+    )
+    assert (written[CUSTOMERS_ENTITY.id].description, written[CUSTOMERS_ENTITY.id].created_by) == (
+        "Customers curated by hand.",
+        "user_created",
+    )
+
+
+async def test_seed_definition_never_overwrites_capture_user_confirmed_definition():
+    graph = await _real_graph()
+    await graph.upsert_definition(Definition(
+        entity_id=AOV_METRIC.id,
+        description="Enriched AOV definition captured from PR.",
+        version=1,
+        created_by="user_confirmed",
+    ))
+    console = _make_console()
+    written = await SemanticScanner(backend=_make_backend({}))._write_seed_definitions(
+        {AOV_METRIC.id: AOV_TEXT}, [AOV_METRIC], graph, False, console
+    )
+    latest = await graph.get_latest_definition(AOV_METRIC.id)
+    assert written == 0
+    assert latest is not None
+    assert latest.created_by == "user_confirmed"
+    assert latest.version == 1
+    console.input.assert_not_called()
     await graph.close()

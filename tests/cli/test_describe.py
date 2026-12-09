@@ -105,7 +105,10 @@ def test_describe_project_filter_exits_when_project_not_found():
         source_connector="dbt", project="proj_a",
     )
     definition = Definition(
-        entity_id="model.proj_a.orders", description="Orders.", version=1, created_by="llm_inferred",
+        entity_id="model.proj_a.orders",
+        description="Orders.",
+        version=1,
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()

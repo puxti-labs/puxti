@@ -113,7 +113,7 @@ async def test_capture_writes_definition_to_graph():
     assert definition.entity_id == CHANGE_EVENT.source_entity_id
     assert definition.description == ENRICHMENT_PAYLOAD["enriched_description"]
     assert definition.version == 1
-    assert definition.created_by == "llm_inferred"
+    assert definition.created_by == "user_confirmed"
     assert definition.change_event_id == CHANGE_EVENT.id
 
 
@@ -150,7 +150,7 @@ async def test_capture_writes_semantic_edges():
     assert edge.to_entity_id == expected["to_entity_id"]
     assert edge.type == EdgeType.DERIVED_FROM
     assert edge.description == expected["description"]
-    assert edge.created_by == "llm_inferred"
+    assert edge.created_by == "user_confirmed"
 
 
 async def test_capture_updates_change_event_status():

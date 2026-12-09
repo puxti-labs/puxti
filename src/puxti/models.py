@@ -85,7 +85,7 @@ class Provenance(StrEnum):
 
 LEGACY_PROVENANCE_MAP: dict[str, Provenance] = {
     "scan": Provenance.LLM_INFERRED,
-    "llm": Provenance.LLM_INFERRED,
+    "llm": Provenance.USER_CONFIRMED,
     "import": Provenance.PARSED,
     "user": Provenance.USER_CREATED,
     "correct": Provenance.USER_CREATED,

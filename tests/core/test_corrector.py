@@ -215,7 +215,7 @@ def test_apply_assessments_update():
     )
     assert len(updated_edges) == 1
     assert updated_edges[0].description == new_desc
-    assert updated_edges[0].created_by == "user_created"
+    assert updated_edges[0].created_by == "user_confirmed"
     assert removed_pairs == []
     assert updated_pairs == [(ORDERS.id, REVENUE.id)]
 

@@ -152,7 +152,7 @@ class SemanticCapture:
             entity_id=event.source_entity_id,
             description=enrichment["enriched_description"],
             version=(existing_definition.version + 1) if existing_definition else 1,
-            created_by=Provenance.LLM_INFERRED,
+            created_by=Provenance.USER_CONFIRMED,
             change_event_id=event.id,
         )
 
@@ -165,7 +165,7 @@ class SemanticCapture:
                         to_entity_id=edge_data["to_entity_id"],
                         type=EdgeType(edge_data.get("type", "derived_from")),
                         description=edge_data["description"],
-                        created_by=Provenance.LLM_INFERRED,
+                        created_by=Provenance.USER_CONFIRMED,
                     )
                 )
             event.semantic_context = enrichment["enriched_description"]

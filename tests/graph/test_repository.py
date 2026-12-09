@@ -263,7 +263,11 @@ async def test_get_latest_definition_preserves_created_at(kg: KnowledgeGraph) ->
     written_at = datetime(2025, 3, 14, 9, 30, tzinfo=UTC)
     await kg.upsert_definition(
         Definition(
-            entity_id=e.id, description="first", version=1, created_by="user_created", created_at=written_at
+            entity_id=e.id,
+            description="first",
+            version=1,
+            created_by="user_created",
+            created_at=written_at,
         )
     )
     latest = await kg.get_latest_definition(e.id)
@@ -505,8 +509,12 @@ async def _seed_search_graph(kg: GraphStore) -> None:
                status=EntityStatus.PROPOSED)
     )
     await kg.upsert_definition(
-        Definition(entity_id="metric.shop.average_order_value", version=1, created_by="user_created",
-                   description="Revenue divided by order count.\nExcludes refunds.")
+        Definition(
+            entity_id="metric.shop.average_order_value",
+            version=1,
+            created_by="user_created",
+            description="Revenue divided by order count.\nExcludes refunds.",
+        )
     )
 
 
@@ -603,8 +611,12 @@ async def test_search_entities_limit_below_one_returns_nothing(kg: GraphStore) -
 async def test_search_entities_attaches_definitions_after_limit(kg: GraphStore) -> None:
     await _seed_search_graph(kg)
     await kg.upsert_definition(
-        Definition(entity_id="metric.shop.average_order_value", version=2, created_by="user_created",
-                   description="Net revenue divided by order count.")
+        Definition(
+            entity_id="metric.shop.average_order_value",
+            version=2,
+            created_by="user_created",
+            description="Net revenue divided by order count.",
+        )
     )
     hits = await kg.search_entities("average_order_value", limit=1)
     assert len(hits) == 1
@@ -696,7 +708,11 @@ async def test_scanned_metric_reconciles_with_defined_metric_by_id(kg: Knowledge
                      status=EntityStatus.PROPOSED)
     await kg.upsert_entity(defined)
     await kg.upsert_definition(Definition(
-        entity_id=defined.id, description="net revenue retention", version=1, created_by="user_created"))
+        entity_id=defined.id,
+        description="net revenue retention",
+        version=1,
+        created_by="user_created",
+    ))
 
     await kg.upsert_entity(Entity(id="metric.test.nrr", name="nrr", type=EntityType.METRIC,
                                   source_connector="dbt", project="test"))
@@ -716,7 +732,11 @@ async def test_bind_entity_carries_definition_and_edges(kg: KnowledgeGraph) -> N
                       project="test", status=EntityStatus.PROPOSED)
     await kg.upsert_entity(proposed)
     await kg.upsert_definition(Definition(
-        entity_id=proposed.id, description="net revenue retention", version=1, created_by="user_created"))
+        entity_id=proposed.id,
+        description="net revenue retention",
+        version=1,
+        created_by="user_created",
+    ))
 
     upstream = _entity("revenue")
     await kg.upsert_entity(upstream)
@@ -775,7 +795,11 @@ async def test_bind_entity_is_single_transaction(kg: KnowledgeGraph) -> None:
                       project="test", status=EntityStatus.PROPOSED)
     await kg.upsert_entity(proposed)
     await kg.upsert_definition(Definition(
-        entity_id=proposed.id, description="net revenue retention", version=1, created_by="user_created"))
+        entity_id=proposed.id,
+        description="net revenue retention",
+        version=1,
+        created_by="user_created",
+    ))
     target = _entity("fct_nrr")
     await kg.upsert_entity(target)
 
@@ -948,7 +972,12 @@ async def _put(kg: KnowledgeGraph, entity_id: str, etype: EntityType, *deps: str
     )
     for dep in deps:
         await kg.upsert_edge(
-            Edge(from_entity_id=entity_id, to_entity_id=dep, type=EdgeType.DEPENDS_ON, connector="t")
+            Edge(
+                from_entity_id=entity_id,
+                to_entity_id=dep,
+                type=EdgeType.DEPENDS_ON,
+                connector="t",
+            )
         )
 
 
@@ -1204,17 +1233,20 @@ async def test_migrate_legacy_provenance_values(tmp_path) -> None:
         for idx, legacy in enumerate(("scan", "llm", "import", "user", "correct")):
             eid = f"model.p.e{idx}"
             await graph._db.execute(
-                "INSERT INTO entities (id, name, type, source_connector, project, status, created_at, updated_at) "
+                "INSERT INTO entities "
+                "(id, name, type, source_connector, project, status, created_at, updated_at) "
                 "VALUES (?, ?, 'model', 'dbt', 'p', 'bound', ?, ?)",
                 (eid, f"e{idx}", now, now),
             )
             await graph._db.execute(
-                "INSERT INTO definitions (id, entity_id, description, version, created_by, change_event_id, created_at) "
+                "INSERT INTO definitions "
+                "(id, entity_id, description, version, created_by, change_event_id, created_at) "
                 "VALUES (?, ?, ?, 1, ?, NULL, ?)",
                 (f"def-{idx}", eid, f"desc {legacy}", legacy, now),
             )
             await graph._db.execute(
-                "INSERT INTO semantic_edges (from_id, to_id, type, description, created_by, created_at) "
+                "INSERT INTO semantic_edges "
+                "(from_id, to_id, type, description, created_by, created_at) "
                 "VALUES (?, ?, 'derived_from', ?, ?, ?)",
                 (eid, "model.p.e0", f"edge {legacy}", legacy, now),
             )
@@ -1228,7 +1260,7 @@ async def test_migrate_legacy_provenance_values(tmp_path) -> None:
     try:
         expected = [
             Provenance.LLM_INFERRED,
-            Provenance.LLM_INFERRED,
+            Provenance.USER_CONFIRMED,
             Provenance.PARSED,
             Provenance.USER_CREATED,
             Provenance.USER_CREATED,

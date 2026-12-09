@@ -171,7 +171,7 @@ class SemanticCorrector:
                         to_entity_id=edge.to_entity_id,
                         type=EdgeType(edge.type.value),
                         description=assessment.updated_description or edge.description,
-                        created_by=Provenance.USER_CREATED,
+                        created_by=Provenance.USER_CONFIRMED,
                     )
                 )
 
