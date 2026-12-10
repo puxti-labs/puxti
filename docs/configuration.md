@@ -121,6 +121,18 @@ connectors:
 
 Every connector accepts `project_dir`, `repo`, `base_branch` (default `main`) and `repo_subdir`. `base_branch` is the branch generated PRs target, and the branch `puxti scan` must run from to write to a shared Postgres graph. Set `repo_subdir` when the project lives in a subdirectory of its repo, so the file paths in generated PRs are relative to the repo root. For `capture`, the `--repo-subdir` flag overrides it on the dbt connector.
 
+
+Puxti searches parent directories for `.puxti.yml`, but it resolves a relative
+`project_dir` from the directory where you run the command, not from the
+directory containing the config. Run workspace commands from the workspace
+root when using the relative paths above. If you run from a subdirectory,
+set absolute `project_dir` paths or pass explicit paths where the command
+supports them, such as:
+
+```bash
+puxti validate --dbt-project-dir /path/to/dbt --specs-dir /path/to/dbt/bi
+```
+
 With this in place:
 - `--repo` is no longer required for `capture`, `redefine`, or `health`
 - `--dbt-project-dir` resolves from `connectors.dbt.project_dir` automatically
