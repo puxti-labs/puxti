@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Document how relative workspace paths resolve and how to validate from a subdirectory.
+
 ## [0.23.0] — 2026-11-30
 
 ### Added
