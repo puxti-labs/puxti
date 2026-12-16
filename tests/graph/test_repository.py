@@ -263,11 +263,7 @@ async def test_get_latest_definition_preserves_created_at(kg: KnowledgeGraph) ->
     written_at = datetime(2025, 3, 14, 9, 30, tzinfo=UTC)
     await kg.upsert_definition(
         Definition(
-            entity_id=e.id,
-            description="first",
-            version=1,
-            created_by="user_created",
-            created_at=written_at,
+            entity_id=e.id, description="first", version=1, created_by="user", created_at=written_at
         )
     )
     latest = await kg.get_latest_definition(e.id)
@@ -284,8 +280,8 @@ async def test_get_latest_definition_missing_returns_none(kg: KnowledgeGraph) ->
 async def test_get_definition_history_returns_versions_in_order(kg: KnowledgeGraph) -> None:
     e = await kg.upsert_entity_by_name(_entity("orders"))
     d1 = Definition(entity_id=e.id, description="first", version=1, created_by="llm_inferred")
-    d2 = Definition(entity_id=e.id, description="second", version=2, created_by="user_created")
-    d3 = Definition(entity_id=e.id, description="third", version=3, created_by="user_created")
+    d2 = Definition(entity_id=e.id, description="second", version=2, created_by="user")
+    d3 = Definition(entity_id=e.id, description="third", version=3, created_by="user")
     for d in [d1, d2, d3]:
         await kg.upsert_definition(d)
     history = await kg.get_definition_history(e.id)
@@ -509,12 +505,8 @@ async def _seed_search_graph(kg: GraphStore) -> None:
                status=EntityStatus.PROPOSED)
     )
     await kg.upsert_definition(
-        Definition(
-            entity_id="metric.shop.average_order_value",
-            version=1,
-            created_by="user_created",
-            description="Revenue divided by order count.\nExcludes refunds.",
-        )
+        Definition(entity_id="metric.shop.average_order_value", version=1, created_by="user",
+                   description="Revenue divided by order count.\nExcludes refunds.")
     )
 
 
@@ -611,12 +603,8 @@ async def test_search_entities_limit_below_one_returns_nothing(kg: GraphStore) -
 async def test_search_entities_attaches_definitions_after_limit(kg: GraphStore) -> None:
     await _seed_search_graph(kg)
     await kg.upsert_definition(
-        Definition(
-            entity_id="metric.shop.average_order_value",
-            version=2,
-            created_by="user_created",
-            description="Net revenue divided by order count.",
-        )
+        Definition(entity_id="metric.shop.average_order_value", version=2, created_by="user",
+                   description="Net revenue divided by order count.")
     )
     hits = await kg.search_entities("average_order_value", limit=1)
     assert len(hits) == 1
@@ -708,11 +696,7 @@ async def test_scanned_metric_reconciles_with_defined_metric_by_id(kg: Knowledge
                      status=EntityStatus.PROPOSED)
     await kg.upsert_entity(defined)
     await kg.upsert_definition(Definition(
-        entity_id=defined.id,
-        description="net revenue retention",
-        version=1,
-        created_by="user_created",
-    ))
+        entity_id=defined.id, description="net revenue retention", version=1, created_by="user"))
 
     await kg.upsert_entity(Entity(id="metric.test.nrr", name="nrr", type=EntityType.METRIC,
                                   source_connector="dbt", project="test"))
@@ -732,11 +716,7 @@ async def test_bind_entity_carries_definition_and_edges(kg: KnowledgeGraph) -> N
                       project="test", status=EntityStatus.PROPOSED)
     await kg.upsert_entity(proposed)
     await kg.upsert_definition(Definition(
-        entity_id=proposed.id,
-        description="net revenue retention",
-        version=1,
-        created_by="user_created",
-    ))
+        entity_id=proposed.id, description="net revenue retention", version=1, created_by="user"))
 
     upstream = _entity("revenue")
     await kg.upsert_entity(upstream)
@@ -795,11 +775,7 @@ async def test_bind_entity_is_single_transaction(kg: KnowledgeGraph) -> None:
                       project="test", status=EntityStatus.PROPOSED)
     await kg.upsert_entity(proposed)
     await kg.upsert_definition(Definition(
-        entity_id=proposed.id,
-        description="net revenue retention",
-        version=1,
-        created_by="user_created",
-    ))
+        entity_id=proposed.id, description="net revenue retention", version=1, created_by="user"))
     target = _entity("fct_nrr")
     await kg.upsert_entity(target)
 
@@ -972,12 +948,7 @@ async def _put(kg: KnowledgeGraph, entity_id: str, etype: EntityType, *deps: str
     )
     for dep in deps:
         await kg.upsert_edge(
-            Edge(
-                from_entity_id=entity_id,
-                to_entity_id=dep,
-                type=EdgeType.DEPENDS_ON,
-                connector="t",
-            )
+            Edge(from_entity_id=entity_id, to_entity_id=dep, type=EdgeType.DEPENDS_ON, connector="t")
         )
 
 
@@ -1203,7 +1174,7 @@ def test_provenance_enum_rejects_free_form_strings() -> None:
     from puxti.models import Provenance
 
     with pytest.raises(ValidationError):
-        Definition(entity_id="model.p.orders", description="test", created_by="scan")  # type: ignore[arg-type]
+        Definition(entity_id="model.p.orders", description="test", created_by="unknown")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         SemanticEdge(
             from_entity_id="model.p.a",
@@ -1228,6 +1199,7 @@ async def test_migrate_legacy_provenance_values(tmp_path) -> None:
     graph = KnowledgeGraph(db_path=db_path)
     await graph.connect()
     try:
+        await graph._db.execute("PRAGMA user_version = 0")
         # Insert raw legacy rows directly to simulate a pre-enum database.
         now = "2026-01-01T00:00:00+00:00"
         for idx, legacy in enumerate(("scan", "llm", "import", "user", "correct")):
@@ -1281,7 +1253,73 @@ async def test_migrate_legacy_provenance_values(tmp_path) -> None:
             def_values = {row[0] for row in await cur.fetchall()}
         async with raw.execute("SELECT DISTINCT created_by FROM semantic_edges") as cur:
             edge_values = {row[0] for row in await cur.fetchall()}
+        async with raw.execute("PRAGMA user_version") as cur:
+            assert await cur.fetchone() == (1,)
+        async with raw.execute(
+            "SELECT created_by FROM semantic_edges WHERE from_id = 'model.p.e4'"
+        ) as cur:
+            assert await cur.fetchone() == ("user_confirmed",)
     valid = {p.value for p in Provenance}
     assert def_values <= valid
     assert edge_values <= valid
 
+
+def test_legacy_provenance_inputs() -> None:
+    assert (
+        Definition(entity_id="a", description="d", created_by="user").created_by == "user_created"
+    )
+    edge = SemanticEdge(
+        from_entity_id="a",
+        to_entity_id="b",
+        type=EdgeType.DERIVED_FROM,
+        description="d",
+        created_by="correct",
+    )
+    assert edge.created_by == "user_confirmed"
+
+
+async def test_unknown_stored_provenance_is_protected(kg: GraphStore, caplog) -> None:
+    a, b = _entity("a"), _entity("b")
+    await kg.upsert_entity(a)
+    await kg.upsert_entity(b)
+    await kg.upsert_definition(Definition(entity_id=a.id, description="d", created_by="user"))
+    await kg.upsert_semantic_edge(_sedge(a.id, b.id))
+    conn = kg._conn if isinstance(kg, PostgresKnowledgeGraph) else kg._db
+    await conn.execute("UPDATE definitions SET created_by = 'future_definition'")
+    await conn.execute("UPDATE semantic_edges SET created_by = 'future_edge'")
+    assert (await kg.get_latest_definition(a.id)).created_by == "user_created"
+    assert (await kg.get_entity_semantic_edges(a.id))[0].created_by == "user_created"
+    assert "future_definition" in caplog.text
+    assert "future_edge" in caplog.text
+
+
+@pytest.mark.parametrize("kg", ["postgres"], indirect=True)
+async def test_postgres_migrate_legacy_provenance_values(kg: PostgresKnowledgeGraph) -> None:
+    target = _entity("target")
+    await kg.upsert_entity(target)
+    cases = [
+        ("scan", "llm_inferred", "llm_inferred"),
+        ("llm", "user_confirmed", "user_confirmed"),
+        ("import", "parsed", "parsed"),
+        ("user", "user_created", "user_created"),
+        ("correct", "user_created", "user_confirmed"),
+    ]
+    for legacy, _, _ in cases:
+        entity = _entity(legacy)
+        await kg.upsert_entity(entity)
+        await kg.upsert_definition(
+            Definition(entity_id=entity.id, description=legacy, created_by="user")
+        )
+        await kg.upsert_semantic_edge(_sedge(entity.id, target.id))
+    await kg._conn.execute("UPDATE definitions SET created_by = description")
+    await kg._conn.execute(
+        "UPDATE semantic_edges SET created_by = entities.name FROM entities "
+        "WHERE from_id = entities.id"
+    )
+    await kg.close()
+    await kg.connect()
+    rows = await kg._conn.fetch(
+        "SELECT d.description, d.created_by, e.created_by FROM definitions d "
+        "JOIN semantic_edges e ON e.from_id = d.entity_id"
+    )
+    assert sorted(map(tuple, rows)) == sorted(cases)

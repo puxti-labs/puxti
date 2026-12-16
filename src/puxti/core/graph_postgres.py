@@ -34,6 +34,7 @@ from puxti.core.graph import (
     scan_run_values,
 )
 from puxti.models import (
+    LEGACY_EDGE_PROVENANCE_MAP,
     LEGACY_PROVENANCE_MAP,
     ChangeEvent,
     CorrectionEvent,
@@ -163,6 +164,7 @@ class PostgresKnowledgeGraph:
                 new_val.value,
                 old_val,
             )
+        for old_val, new_val in LEGACY_EDGE_PROVENANCE_MAP.items():
             await self._conn.execute(
                 "UPDATE semantic_edges SET created_by = $1 WHERE created_by = $2",
                 new_val.value,

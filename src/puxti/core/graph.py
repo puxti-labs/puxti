@@ -21,6 +21,7 @@ from typing import Any, Protocol
 import aiosqlite
 
 from puxti.models import (
+    LEGACY_EDGE_PROVENANCE_MAP,
     LEGACY_PROVENANCE_MAP,
     ChangeEvent,
     CorrectionEvent,
@@ -186,13 +187,22 @@ def _to_entity(row: aiosqlite.Row) -> Entity:
     )
 
 
+def _read_provenance(value: str, *, edge: bool = False) -> Provenance:
+    try:
+        return normalize_provenance(value, edge=edge)
+    except ValueError:
+        # Protect unknown definitions from being overwritten by a seed scan.
+        logger.warning("Unknown stored provenance %r, treating as user_created", value)
+        return Provenance.USER_CREATED
+
+
 def _to_semantic_edge(row: aiosqlite.Row) -> SemanticEdge:
     return SemanticEdge(
         from_entity_id=row["from_id"],
         to_entity_id=row["to_id"],
         type=row["type"],
         description=row["description"] or "",
-        created_by=normalize_provenance(row["created_by"]),
+        created_by=_read_provenance(row["created_by"], edge=True),
     )
 
 
@@ -205,7 +215,7 @@ def _to_definition(row: aiosqlite.Row, prefix: str = "") -> Definition:
         entity_id=row[f"{prefix}entity_id"],
         description=row[f"{prefix}description"],
         version=row[f"{prefix}version"],
-        created_by=normalize_provenance(row[f"{prefix}created_by"]),
+        created_by=_read_provenance(row[f"{prefix}created_by"]),
         change_event_id=row[f"{prefix}change_event_id"],
         created_at=datetime.fromisoformat(row[f"{prefix}created_at"]),
     )
@@ -511,15 +521,20 @@ class SqliteKnowledgeGraph:
             if column not in scan_columns:
                 # Older runs keep NULL: their parts and checkout were never recorded.
                 await self._db.execute(f"ALTER TABLE scan_runs ADD COLUMN {column} TEXT")
-        for old_val, new_val in LEGACY_PROVENANCE_MAP.items():
-            await self._db.execute(
-                "UPDATE definitions SET created_by = ? WHERE created_by = ?",
-                (new_val.value, old_val),
-            )
-            await self._db.execute(
-                "UPDATE semantic_edges SET created_by = ? WHERE created_by = ?",
-                (new_val.value, old_val),
-            )
+        async with self._db.execute("PRAGMA user_version") as cur:
+            version = (await cur.fetchone())[0]
+        if version < 1:
+            for old_val, new_val in LEGACY_PROVENANCE_MAP.items():
+                await self._db.execute(
+                    "UPDATE definitions SET created_by = ? WHERE created_by = ?",
+                    (new_val.value, old_val),
+                )
+            for old_val, new_val in LEGACY_EDGE_PROVENANCE_MAP.items():
+                await self._db.execute(
+                    "UPDATE semantic_edges SET created_by = ? WHERE created_by = ?",
+                    (new_val.value, old_val),
+                )
+            await self._db.execute("PRAGMA user_version = 1")
         await self._db.commit()
 
     async def close(self) -> None:

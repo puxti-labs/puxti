@@ -92,14 +92,14 @@ LEGACY_PROVENANCE_MAP: dict[str, Provenance] = {
 }
 
 
-def normalize_provenance(value: str | Provenance | None) -> Provenance:
-    """Coerce a stored or legacy provenance string into a `Provenance` enum."""
-    if isinstance(value, Provenance):
-        return value
-    if not value:
-        return Provenance.LLM_INFERRED
-    if value in LEGACY_PROVENANCE_MAP:
-        return LEGACY_PROVENANCE_MAP[value]
+# "correct" meant an accepted LLM suggestion only for semantic edges.
+LEGACY_EDGE_PROVENANCE_MAP = {**LEGACY_PROVENANCE_MAP, "correct": Provenance.USER_CONFIRMED}
+
+
+def normalize_provenance(value: str, *, edge: bool = False) -> Provenance:
+    legacy = LEGACY_EDGE_PROVENANCE_MAP if edge else LEGACY_PROVENANCE_MAP
+    if isinstance(value, str) and value in legacy:
+        return legacy[value]
     return Provenance(value)
 
 
@@ -112,6 +112,11 @@ class Definition(BaseModel):
     change_event_id: str | None = None  # the change that triggered this definition
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
+    @field_validator("created_by", mode="before")
+    @classmethod
+    def _normalize_created_by(cls, value: str) -> Provenance:
+        return normalize_provenance(value)
+
 
 class SemanticEdge(BaseModel):
     """Concept-level relationship in the semantic graph.
@@ -123,6 +128,11 @@ class SemanticEdge(BaseModel):
     description: str  # why this semantic relationship exists
     created_by: Provenance
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("created_by", mode="before")
+    @classmethod
+    def _normalize_created_by(cls, value: str) -> Provenance:
+        return normalize_provenance(value, edge=True)
 
 
 # ── Scan runs ────────────────────────────────────────────────────────────────
