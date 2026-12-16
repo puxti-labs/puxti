@@ -1809,7 +1809,7 @@ async def test_column_rename_downstream_jinja_macro_goes_to_unverified(tmp_path:
 
     diffs, unverified = await connector.generate_changes(event)
 
-    assert [d.file_path for d in diffs] == ["models/jaffle_shop/orders.sql"]
+    assert [Path(d.file_path).as_posix() for d in diffs] == ["models/jaffle_shop/orders.sql"]
     assert unverified == [
         UnverifiedEntity(
             entity_id="model.jaffle_shop.report",
