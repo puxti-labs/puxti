@@ -1263,6 +1263,17 @@ async def test_migrate_legacy_provenance_values(tmp_path) -> None:
     assert def_values <= valid
     assert edge_values <= valid
 
+    # Subsequent connects see user_version == 1 and skip the provenance UPDATEs.
+    async with aiosqlite.connect(db_path) as raw:
+        await raw.execute("UPDATE definitions SET created_by = 'scan' WHERE id = 'def-0'")
+        await raw.commit()
+    reopened = KnowledgeGraph(db_path=db_path)
+    await reopened.connect()
+    await reopened.close()
+    async with aiosqlite.connect(db_path) as raw:
+        async with raw.execute("SELECT created_by FROM definitions WHERE id = 'def-0'") as cur:
+            assert await cur.fetchone() == ("scan",)
+
 
 def test_legacy_provenance_inputs() -> None:
     assert (
@@ -1288,9 +1299,51 @@ async def test_unknown_stored_provenance_is_protected(kg: GraphStore, caplog) ->
     await conn.execute("UPDATE definitions SET created_by = 'future_definition'")
     await conn.execute("UPDATE semantic_edges SET created_by = 'future_edge'")
     assert (await kg.get_latest_definition(a.id)).created_by == "user_created"
+    by_id = {e.id: d for e, d in await kg.get_all_entities_with_definitions()}
+    assert by_id[a.id] is not None
+    assert by_id[a.id].created_by == "user_created"
     assert (await kg.get_entity_semantic_edges(a.id))[0].created_by == "user_created"
     assert "future_definition" in caplog.text
     assert "future_edge" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_postgres_migrate_provenance_sql_statements() -> None:
+    """Exercise PostgresKnowledgeGraph._migrate() without TEST_DATABASE_URL."""
+    executed: list[tuple[str, tuple[object, ...]]] = []
+
+    class _FakeConn:
+        async def execute(self, sql: str, *args: object) -> None:
+            executed.append((sql, args))
+
+    graph = PostgresKnowledgeGraph("postgresql://unused")
+    graph._conn = _FakeConn()
+    await graph._migrate()
+
+    def_updates = {
+        args[1]: args[0]
+        for sql, args in executed
+        if sql == "UPDATE definitions SET created_by = $1 WHERE created_by = $2"
+    }
+    edge_updates = {
+        args[1]: args[0]
+        for sql, args in executed
+        if sql == "UPDATE semantic_edges SET created_by = $1 WHERE created_by = $2"
+    }
+    assert def_updates == {
+        "scan": "llm_inferred",
+        "llm": "user_confirmed",
+        "import": "parsed",
+        "user": "user_created",
+        "correct": "user_created",
+    }
+    assert edge_updates == {
+        "scan": "llm_inferred",
+        "llm": "user_confirmed",
+        "import": "parsed",
+        "user": "user_created",
+        "correct": "user_confirmed",
+    }
 
 
 @pytest.mark.parametrize("kg", ["postgres"], indirect=True)
