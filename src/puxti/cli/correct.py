@@ -10,7 +10,7 @@ from puxti.cli._shared import _load_workspace, _run, console, err_console
 from puxti.cli.redefine import _run_redefine
 from puxti.core.corrector import SemanticCorrector
 from puxti.core.graph import KnowledgeGraph
-from puxti.models import CorrectionEvent, Definition
+from puxti.models import CorrectionEvent, Definition, Provenance
 
 
 @app.command()
@@ -256,7 +256,7 @@ async def _run_correct(entity: str, project: str | None = None) -> None:
             entity_id=entity,
             description=corrected,
             version=current.version + 1,
-            created_by="correct",
+            created_by=Provenance.USER_CREATED,
         )
         await graph.upsert_definition(new_def)
 

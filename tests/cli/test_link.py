@@ -81,7 +81,7 @@ def test_link_happy_path_writes_feeds_edge():
     assert edge_call.type == EdgeType.FEEDS
     assert edge_call.from_entity_id == "task.airflow.salesforce_sync.extract_opportunities"
     assert edge_call.to_entity_id == "source.clariva.raw_opportunities"
-    assert edge_call.created_by == "user"
+    assert edge_call.created_by == "user_created"
 
 
 def test_link_reuses_scan_created_entity_and_feeds_edge_is_discoverable(tmp_path):

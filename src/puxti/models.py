@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -76,14 +76,46 @@ class Edge(BaseModel):
 # relate across the full stack, regardless of which connector owns them.
 
 
+class Provenance(StrEnum):
+    PARSED = "parsed"
+    LLM_INFERRED = "llm_inferred"
+    USER_CONFIRMED = "user_confirmed"
+    USER_CREATED = "user_created"
+
+
+LEGACY_PROVENANCE_MAP: dict[str, Provenance] = {
+    "scan": Provenance.LLM_INFERRED,
+    "llm": Provenance.USER_CONFIRMED,
+    "import": Provenance.PARSED,
+    "user": Provenance.USER_CREATED,
+    "correct": Provenance.USER_CREATED,
+}
+
+
+# "correct" meant an accepted LLM suggestion only for semantic edges.
+LEGACY_EDGE_PROVENANCE_MAP = {**LEGACY_PROVENANCE_MAP, "correct": Provenance.USER_CONFIRMED}
+
+
+def normalize_provenance(value: str, *, edge: bool = False) -> Provenance:
+    legacy = LEGACY_EDGE_PROVENANCE_MAP if edge else LEGACY_PROVENANCE_MAP
+    if isinstance(value, str) and value in legacy:
+        return legacy[value]
+    return Provenance(value)
+
+
 class Definition(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     entity_id: str
     description: str  # semantic text — what this entity means
     version: int = 1
-    created_by: str  # "user" | "llm" | "import"
+    created_by: Provenance
     change_event_id: str | None = None  # the change that triggered this definition
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("created_by", mode="before")
+    @classmethod
+    def _normalize_created_by(cls, value: str) -> Provenance:
+        return normalize_provenance(value)
 
 
 class SemanticEdge(BaseModel):
@@ -94,8 +126,13 @@ class SemanticEdge(BaseModel):
     to_entity_id: str
     type: EdgeType
     description: str  # why this semantic relationship exists
-    created_by: str
+    created_by: Provenance
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("created_by", mode="before")
+    @classmethod
+    def _normalize_created_by(cls, value: str) -> Provenance:
+        return normalize_provenance(value, edge=True)
 
 
 # ── Scan runs ────────────────────────────────────────────────────────────────

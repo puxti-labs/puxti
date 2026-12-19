@@ -89,7 +89,7 @@ def _sedge(from_id: str, to_id: str, etype: EdgeType = EdgeType.DERIVED_FROM) ->
         to_entity_id=to_id,
         type=etype,
         description="test edge",
-        created_by="test",
+        created_by="user_created",
     )
 
 
@@ -245,8 +245,8 @@ async def test_get_entity_semantic_edges(kg: KnowledgeGraph) -> None:
 @pytest.mark.asyncio
 async def test_upsert_and_get_latest_definition(kg: KnowledgeGraph) -> None:
     e = await kg.upsert_entity_by_name(_entity("orders"))
-    d1 = Definition(entity_id=e.id, description="first", version=1, created_by="test")
-    d2 = Definition(entity_id=e.id, description="second", version=2, created_by="test")
+    d1 = Definition(entity_id=e.id, description="first", version=1, created_by="user_created")
+    d2 = Definition(entity_id=e.id, description="second", version=2, created_by="user_created")
     await kg.upsert_definition(d1)
     await kg.upsert_definition(d2)
     latest = await kg.get_latest_definition(e.id)
@@ -263,7 +263,7 @@ async def test_get_latest_definition_preserves_created_at(kg: KnowledgeGraph) ->
     written_at = datetime(2025, 3, 14, 9, 30, tzinfo=UTC)
     await kg.upsert_definition(
         Definition(
-            entity_id=e.id, description="first", version=1, created_by="test", created_at=written_at
+            entity_id=e.id, description="first", version=1, created_by="user", created_at=written_at
         )
     )
     latest = await kg.get_latest_definition(e.id)
@@ -279,7 +279,7 @@ async def test_get_latest_definition_missing_returns_none(kg: KnowledgeGraph) ->
 @pytest.mark.asyncio
 async def test_get_definition_history_returns_versions_in_order(kg: KnowledgeGraph) -> None:
     e = await kg.upsert_entity_by_name(_entity("orders"))
-    d1 = Definition(entity_id=e.id, description="first", version=1, created_by="llm")
+    d1 = Definition(entity_id=e.id, description="first", version=1, created_by="llm_inferred")
     d2 = Definition(entity_id=e.id, description="second", version=2, created_by="user")
     d3 = Definition(entity_id=e.id, description="third", version=3, created_by="user")
     for d in [d1, d2, d3]:
@@ -288,7 +288,7 @@ async def test_get_definition_history_returns_versions_in_order(kg: KnowledgeGra
     assert len(history) == 3
     assert [h.version for h in history] == [1, 2, 3]
     assert history[0].description == "first"
-    assert history[2].created_by == "user"
+    assert history[2].created_by == "user_created"
 
 
 @pytest.mark.asyncio
@@ -475,7 +475,7 @@ async def test_get_all_entities_with_definitions(kg: KnowledgeGraph) -> None:
     written_at = datetime(2025, 3, 14, 9, 30, tzinfo=UTC)
     await kg.upsert_definition(
         Definition(
-            entity_id=a.id, description="defined", version=1, created_by="test",
+            entity_id=a.id, description="defined", version=1, created_by="user_created",
             created_at=written_at,
         )
     )
@@ -707,7 +707,7 @@ async def test_scanned_metric_reconciles_with_defined_metric_by_id(kg: Knowledge
     assert (await kg.get_all_entity_ids()).count("metric.test.nrr") == 1
     assert await kg.get_proposed_entities() == []
     latest = await kg.get_latest_definition("metric.test.nrr")
-    assert latest.created_by == "user"
+    assert latest.created_by == "user_created"
 
 
 @pytest.mark.asyncio
@@ -1166,3 +1166,213 @@ async def test_postgres_scan_runs_migration_keeps_old_rows() -> None:
         admin = await asyncpg.connect(url)
         await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
         await admin.close()
+
+
+def test_provenance_enum_rejects_free_form_strings() -> None:
+    from pydantic import ValidationError
+
+    from puxti.models import Provenance
+
+    with pytest.raises(ValidationError):
+        Definition(entity_id="model.p.orders", description="test", created_by="unknown")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        SemanticEdge(
+            from_entity_id="model.p.a",
+            to_entity_id="model.p.b",
+            type=EdgeType.DERIVED_FROM,
+            description="test",
+            created_by="freeform",  # type: ignore[arg-type]
+        )
+
+    d = Definition(entity_id="model.p.orders", description="test", created_by=Provenance.PARSED)
+    assert d.created_by is Provenance.PARSED
+    assert d.created_by == "parsed"
+
+
+@pytest.mark.asyncio
+async def test_migrate_legacy_provenance_values(tmp_path) -> None:
+    import aiosqlite
+
+    from puxti.models import Provenance
+
+    db_path = tmp_path / "legacy.db"
+    graph = KnowledgeGraph(db_path=db_path)
+    await graph.connect()
+    try:
+        await graph._db.execute("PRAGMA user_version = 0")
+        # Insert raw legacy rows directly to simulate a pre-enum database.
+        now = "2026-01-01T00:00:00+00:00"
+        for idx, legacy in enumerate(("scan", "llm", "import", "user", "correct")):
+            eid = f"model.p.e{idx}"
+            await graph._db.execute(
+                "INSERT INTO entities "
+                "(id, name, type, source_connector, project, status, created_at, updated_at) "
+                "VALUES (?, ?, 'model', 'dbt', 'p', 'bound', ?, ?)",
+                (eid, f"e{idx}", now, now),
+            )
+            await graph._db.execute(
+                "INSERT INTO definitions "
+                "(id, entity_id, description, version, created_by, change_event_id, created_at) "
+                "VALUES (?, ?, ?, 1, ?, NULL, ?)",
+                (f"def-{idx}", eid, f"desc {legacy}", legacy, now),
+            )
+            await graph._db.execute(
+                "INSERT INTO semantic_edges "
+                "(from_id, to_id, type, description, created_by, created_at) "
+                "VALUES (?, ?, 'derived_from', ?, ?, ?)",
+                (eid, "model.p.e0", f"edge {legacy}", legacy, now),
+            )
+        await graph._db.commit()
+    finally:
+        await graph.close()
+
+    # Re-opening runs _migrate() and normalizes all legacy values in-place.
+    migrated = KnowledgeGraph(db_path=db_path)
+    await migrated.connect()
+    try:
+        expected = [
+            Provenance.LLM_INFERRED,
+            Provenance.USER_CONFIRMED,
+            Provenance.PARSED,
+            Provenance.USER_CREATED,
+            Provenance.USER_CREATED,
+        ]
+        for idx, want in enumerate(expected):
+            defn = await migrated.get_latest_definition(f"model.p.e{idx}")
+            assert defn is not None
+            assert defn.created_by is want
+
+        edges = await migrated.get_entity_semantic_edges("model.p.e0")
+        assert edges and any(e.created_by is Provenance.LLM_INFERRED for e in edges)
+    finally:
+        await migrated.close()
+
+    # Verify raw SQLite rows were migrated (no legacy strings left on disk).
+    async with aiosqlite.connect(db_path) as raw:
+        async with raw.execute("SELECT DISTINCT created_by FROM definitions") as cur:
+            def_values = {row[0] for row in await cur.fetchall()}
+        async with raw.execute("SELECT DISTINCT created_by FROM semantic_edges") as cur:
+            edge_values = {row[0] for row in await cur.fetchall()}
+        async with raw.execute("PRAGMA user_version") as cur:
+            assert await cur.fetchone() == (1,)
+        async with raw.execute(
+            "SELECT created_by FROM semantic_edges WHERE from_id = 'model.p.e4'"
+        ) as cur:
+            assert await cur.fetchone() == ("user_confirmed",)
+    valid = {p.value for p in Provenance}
+    assert def_values <= valid
+    assert edge_values <= valid
+
+    # Subsequent connects see user_version == 1 and skip the provenance UPDATEs.
+    async with aiosqlite.connect(db_path) as raw:
+        await raw.execute("UPDATE definitions SET created_by = 'scan' WHERE id = 'def-0'")
+        await raw.commit()
+    reopened = KnowledgeGraph(db_path=db_path)
+    await reopened.connect()
+    await reopened.close()
+    async with aiosqlite.connect(db_path) as raw:
+        async with raw.execute("SELECT created_by FROM definitions WHERE id = 'def-0'") as cur:
+            assert await cur.fetchone() == ("scan",)
+
+
+def test_legacy_provenance_inputs() -> None:
+    assert (
+        Definition(entity_id="a", description="d", created_by="user").created_by == "user_created"
+    )
+    edge = SemanticEdge(
+        from_entity_id="a",
+        to_entity_id="b",
+        type=EdgeType.DERIVED_FROM,
+        description="d",
+        created_by="correct",
+    )
+    assert edge.created_by == "user_confirmed"
+
+
+async def test_unknown_stored_provenance_is_protected(kg: GraphStore, caplog) -> None:
+    a, b = _entity("a"), _entity("b")
+    await kg.upsert_entity(a)
+    await kg.upsert_entity(b)
+    await kg.upsert_definition(Definition(entity_id=a.id, description="d", created_by="user"))
+    await kg.upsert_semantic_edge(_sedge(a.id, b.id))
+    conn = kg._conn if isinstance(kg, PostgresKnowledgeGraph) else kg._db
+    await conn.execute("UPDATE definitions SET created_by = 'future_definition'")
+    await conn.execute("UPDATE semantic_edges SET created_by = 'future_edge'")
+    assert (await kg.get_latest_definition(a.id)).created_by == "user_created"
+    by_id = {e.id: d for e, d in await kg.get_all_entities_with_definitions()}
+    assert by_id[a.id] is not None
+    assert by_id[a.id].created_by == "user_created"
+    assert (await kg.get_entity_semantic_edges(a.id))[0].created_by == "user_created"
+    assert "future_definition" in caplog.text
+    assert "future_edge" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_postgres_migrate_provenance_sql_statements() -> None:
+    """Exercise PostgresKnowledgeGraph._migrate() without TEST_DATABASE_URL."""
+    executed: list[tuple[str, tuple[object, ...]]] = []
+
+    class _FakeConn:
+        async def execute(self, sql: str, *args: object) -> None:
+            executed.append((sql, args))
+
+    graph = PostgresKnowledgeGraph("postgresql://unused")
+    graph._conn = _FakeConn()
+    await graph._migrate()
+
+    def_updates = {
+        args[1]: args[0]
+        for sql, args in executed
+        if sql == "UPDATE definitions SET created_by = $1 WHERE created_by = $2"
+    }
+    edge_updates = {
+        args[1]: args[0]
+        for sql, args in executed
+        if sql == "UPDATE semantic_edges SET created_by = $1 WHERE created_by = $2"
+    }
+    assert def_updates == {
+        "scan": "llm_inferred",
+        "llm": "user_confirmed",
+        "import": "parsed",
+        "user": "user_created",
+        "correct": "user_created",
+    }
+    assert edge_updates == {
+        "scan": "llm_inferred",
+        "llm": "user_confirmed",
+        "import": "parsed",
+        "user": "user_created",
+        "correct": "user_confirmed",
+    }
+
+
+@pytest.mark.parametrize("kg", ["postgres"], indirect=True)
+async def test_postgres_migrate_legacy_provenance_values(kg: PostgresKnowledgeGraph) -> None:
+    target = _entity("target")
+    await kg.upsert_entity(target)
+    cases = [
+        ("scan", "llm_inferred", "llm_inferred"),
+        ("llm", "user_confirmed", "user_confirmed"),
+        ("import", "parsed", "parsed"),
+        ("user", "user_created", "user_created"),
+        ("correct", "user_created", "user_confirmed"),
+    ]
+    for legacy, _, _ in cases:
+        entity = _entity(legacy)
+        await kg.upsert_entity(entity)
+        await kg.upsert_definition(
+            Definition(entity_id=entity.id, description=legacy, created_by="user")
+        )
+        await kg.upsert_semantic_edge(_sedge(entity.id, target.id))
+    await kg._conn.execute("UPDATE definitions SET created_by = description")
+    await kg._conn.execute(
+        "UPDATE semantic_edges SET created_by = entities.name FROM entities "
+        "WHERE from_id = entities.id"
+    )
+    await kg.close()
+    await kg.connect()
+    rows = await kg._conn.fetch(
+        "SELECT d.description, d.created_by, e.created_by FROM definitions d "
+        "JOIN semantic_edges e ON e.from_id = d.entity_id"
+    )
+    assert sorted(map(tuple, rows)) == sorted(cases)

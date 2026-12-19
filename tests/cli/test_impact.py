@@ -86,7 +86,7 @@ def test_impact_shows_semantic_dependents():
         entity_id="model.jaffle_shop.orders",
         description="One row per settled order.",
         version=1,
-        created_by="scan",
+        created_by="llm_inferred",
     )
 
     mock_graph = MagicMock()

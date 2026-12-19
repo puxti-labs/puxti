@@ -145,7 +145,7 @@ characters of scanned_commit>` (just the 7 characters when `scanned_branch` is n
 
 Example:
 
-    — via puxti · `model.clariva.stg_opportunities` def v2 (by user, 2026-07-17) ·
+    — via puxti · `model.clariva.stg_opportunities` def v2 (by user_created, 2026-07-17) ·
       stale: fct_revenue still reads legacy total_value · graph describes main@abc1234
 """
 

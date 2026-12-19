@@ -6,7 +6,15 @@ from rich.markup import escape
 from puxti.cli._app import app
 from puxti.cli._shared import _run, console, err_console
 from puxti.core.graph import KnowledgeGraph
-from puxti.models import Definition, EdgeType, Entity, EntityStatus, EntityType, SemanticEdge
+from puxti.models import (
+    Definition,
+    EdgeType,
+    Entity,
+    EntityStatus,
+    EntityType,
+    Provenance,
+    SemanticEdge,
+)
 
 
 def _metric_id(project: str, name: str) -> str:
@@ -104,7 +112,7 @@ async def _run_define(name: str, description: str, project: str, derived_from: s
                 entity_id=entity_id,
                 description=description,
                 version=(existing.version + 1) if existing else 1,
-                created_by="user",
+                created_by=Provenance.USER_CREATED,
             )
         )
 
@@ -115,7 +123,7 @@ async def _run_define(name: str, description: str, project: str, derived_from: s
                     to_entity_id=derived_from,
                     type=EdgeType.DERIVED_FROM,
                     description=f"{name} is derived from {derived_from}",
-                    created_by="user",
+                    created_by=Provenance.USER_CREATED,
                 )
             )
     finally:

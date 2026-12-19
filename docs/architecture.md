@@ -159,7 +159,7 @@ Definition
   id, entity_id
   description (semantic text)
   version, created_at
-  created_by (user | llm | scan | correct)
+  created_by (parsed | llm_inferred | user_confirmed | user_created)
   change_event_id (the change that produced this definition)
 
 Edge (lineage)

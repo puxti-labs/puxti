@@ -26,7 +26,7 @@ async def _seed_proposed(kg, name="orders_total"):
             entity_id=f"metric.proposed.{name}",
             description="total orders",
             version=1,
-            created_by="user",
+            created_by="user_created",
         )
     )
 

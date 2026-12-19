@@ -54,7 +54,7 @@ def _graph(**kwargs) -> AsyncMock:
 
 
 def _definition(
-    entity_name: str, description: str, version: int, created_by: str = "llm",
+    entity_name: str, description: str, version: int, created_by: str = "llm_inferred",
 ) -> Definition:
     return Definition(
         entity_id=f"model.{PROJECT}.{entity_name}",
@@ -236,7 +236,7 @@ async def test_describe_fct_payments_authorisations():
             "measure approval rates by operator and funding source type."
         ),
         version=2,
-        created_by="user",
+        created_by="user_created",
     )
     # Incoming edge: this model is derived from the authorisations staging model
     incoming_edge = SemanticEdge(
@@ -247,7 +247,7 @@ async def test_describe_fct_payments_authorisations():
             "fct_payments_authorisations derives its authorisation records "
             "from the littlepay staging layer"
         ),
-        created_by="scan",
+        created_by="llm_inferred",
     )
     graph = _graph(entity=fct_auth, definition=definition, edges=[incoming_edge])
 
@@ -261,7 +261,7 @@ async def test_describe_fct_payments_authorisations():
     assert result["type"] == "model"
     assert result["project"] == PROJECT
     assert result["definition"]["version"] == 2
-    assert result["definition"]["created_by"] == "user"
+    assert result["definition"]["created_by"] == "user_created"
     assert "authorisation attempt" in result["definition"]["description"]
 
     assert len(result["semantic_edges"]) == 1
@@ -279,7 +279,7 @@ async def test_describe_fct_payments_rides_v2_shows_outgoing_feeds_edge():
         to_entity_id="model.cal_itp.elavon_littlepay__daily_history_transactions_deposits_billing",
         type=EdgeType.FEEDS,
         description="fct_payments_rides_v2 feeds the daily reconciliation report",
-        created_by="scan",
+        created_by="llm_inferred",
     )
     graph = _graph(entity=fct_rides, edges=[outgoing_edge])
 
@@ -306,7 +306,7 @@ async def test_definition_history_of_micropayments_shows_three_versions():
             "stg_littlepay__micropayments",
             description="One row per micropayment record from the Littlepay tap payment system.",
             version=1,
-            created_by="llm",
+            created_by="llm_inferred",
         ),
         _definition(
             "stg_littlepay__micropayments",
@@ -316,7 +316,7 @@ async def test_definition_history_of_micropayments_shows_three_versions():
                 "adjustments or refunds applied after an aggregation is settled."
             ),
             version=2,
-            created_by="user",
+            created_by="user_created",
         ),
         _definition(
             "stg_littlepay__micropayments",
@@ -328,7 +328,7 @@ async def test_definition_history_of_micropayments_shows_three_versions():
                 "to resolve final financial state."
             ),
             version=3,
-            created_by="user",
+            created_by="user_created",
         ),
     ]
     graph = _graph(entity=micropayments, history=history)
@@ -341,12 +341,12 @@ async def test_definition_history_of_micropayments_shows_three_versions():
 
     assert result["total_versions"] == 3
     assert result["history"][0]["version"] == 1
-    assert result["history"][0]["created_by"] == "llm"
+    assert result["history"][0]["created_by"] == "llm_inferred"
     assert result["history"][1]["version"] == 2
     assert "DEBIT" in result["history"][1]["description"]
     assert result["history"][2]["version"] == 3
     assert "stg_littlepay__settlements" in result["history"][2]["description"]
-    assert result["history"][2]["created_by"] == "user"
+    assert result["history"][2]["created_by"] == "user_created"
 
 
 async def test_definition_history_authorisations_initial_scan_only():
@@ -360,7 +360,7 @@ async def test_definition_history_authorisations_initial_scan_only():
                 "for a Littlepay aggregation."
             ),
             version=1,
-            created_by="llm",
+            created_by="llm_inferred",
         )
     ]
     graph = _graph(entity=auth, history=history)
@@ -372,7 +372,7 @@ async def test_definition_history_authorisations_initial_scan_only():
         )
 
     assert result["total_versions"] == 1
-    assert result["history"][0]["created_by"] == "llm"
+    assert result["history"][0]["created_by"] == "llm_inferred"
     assert "acquirer" in result["history"][0]["description"]
 
 
