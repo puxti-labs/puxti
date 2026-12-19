@@ -593,6 +593,17 @@ async def test_column_rename_mixed_refs_goes_to_unverified(tmp_path, is_source):
         "select order_date, o.-- note\norder_date from orders o",
         'select order_date, o./* note */"order_date" from orders o',
         'select order_date, o. -- note\n "order_date" from orders o',
+        pytest.param(
+            "select order_date, o.order_date, other.order_date "
+            "from {{ ref('orders') }} as o "
+            "join {{ ref('other_table') }} as other on o.id = other.id",
+            id="mixed-refs-across-join",
+        ),
+        pytest.param(
+            "with base as (select order_date from {{ ref('orders') }}) "
+            "select sub.order_date from (select order_date from base) sub",
+            id="cte-and-subquery",
+        ),
         # BigQuery struct field access: order_date is the column.
         "select order_date, t.order_date.day from t",
     ],
@@ -1778,4 +1789,32 @@ async def test_column_rename_versioned_source_matches_ref_by_model_name(tmp_path
     assert sorted(d.file_path for d in diffs) == [
         "models/jaffle_shop/orders.sql",
         "models/jaffle_shop/report.sql",
+    ]
+
+
+async def test_column_rename_downstream_jinja_macro_goes_to_unverified(tmp_path: Path) -> None:
+    macro = "{{ date_trunc_day('order_date') }}"
+    connector = _write_manifest_project(
+        tmp_path,
+        {
+            "model.jaffle_shop.orders": ("orders", [], "select order_date from raw"),
+            "model.jaffle_shop.report": (
+                "report",
+                [],
+                "select " + macro + " from {{ ref('orders') }}",
+            ),
+        },
+    )
+    event = _rename_event().model_copy(update={"affected_entity_ids": []})
+
+    diffs, unverified = await connector.generate_changes(event)
+
+    assert [Path(d.file_path).as_posix() for d in diffs] == ["models/jaffle_shop/orders.sql"]
+    assert unverified == [
+        UnverifiedEntity(
+            entity_id="model.jaffle_shop.report",
+            reason=UnverifiedReason.JINJA_REFERENCE,
+            detail=macro,
+            is_source=False,
+        )
     ]
