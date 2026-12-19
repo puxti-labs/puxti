@@ -9,6 +9,7 @@ their own graph or guard on the backend type.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1316,6 +1317,12 @@ async def test_postgres_migrate_provenance_sql_statements() -> None:
         async def execute(self, sql: str, *args: object) -> None:
             executed.append((sql, args))
 
+        async def fetchval(self, sql: str, *args: object) -> None:
+            return None  # marker absent: the provenance migration has not run
+
+        def transaction(self) -> contextlib.AbstractAsyncContextManager[None]:
+            return contextlib.nullcontext()
+
     graph = PostgresKnowledgeGraph("postgresql://unused")
     graph._conn = _FakeConn()
     await graph._migrate()
@@ -1369,6 +1376,8 @@ async def test_postgres_migrate_legacy_provenance_values(kg: PostgresKnowledgeGr
         "UPDATE semantic_edges SET created_by = entities.name FROM entities "
         "WHERE from_id = entities.id"
     )
+    # Simulate a graph created before the marker existed.
+    await kg._conn.execute("DELETE FROM puxti_migrations")
     await kg.close()
     await kg.connect()
     rows = await kg._conn.fetch(
@@ -1376,3 +1385,18 @@ async def test_postgres_migrate_legacy_provenance_values(kg: PostgresKnowledgeGr
         "JOIN semantic_edges e ON e.from_id = d.entity_id"
     )
     assert sorted(map(tuple, rows)) == sorted(cases)
+
+
+@pytest.mark.parametrize("kg", ["postgres"], indirect=True)
+async def test_postgres_provenance_migration_runs_once(kg: PostgresKnowledgeGraph) -> None:
+    entity = _entity("orders")
+    await kg.upsert_entity(entity)
+    await kg.upsert_definition(
+        Definition(entity_id=entity.id, description="d", created_by="user")
+    )
+    # The marker is set, so a legacy value written later stays as written.
+    await kg._conn.execute("UPDATE definitions SET created_by = 'scan'")
+    await kg.close()
+    await kg.connect()
+    assert await kg._conn.fetchval("SELECT created_by FROM definitions") == "scan"
+    assert await kg._conn.fetchval("SELECT count(*) FROM puxti_migrations") == 1

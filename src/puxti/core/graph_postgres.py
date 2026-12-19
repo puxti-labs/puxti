@@ -50,6 +50,8 @@ from puxti.models import (
 
 logger = logging.getLogger(__name__)
 
+_PROVENANCE_MIGRATION = "provenance_enum"
+
 
 def _serialized(method):
     """Serialize a public backend operation on the shared asyncpg connection.
@@ -158,18 +160,33 @@ class PostgresKnowledgeGraph:
             await self._conn.execute(
                 f"ALTER TABLE scan_runs ADD COLUMN IF NOT EXISTS {column} TEXT"
             )
-        for old_val, new_val in LEGACY_PROVENANCE_MAP.items():
-            await self._conn.execute(
-                "UPDATE definitions SET created_by = $1 WHERE created_by = $2",
-                new_val.value,
-                old_val,
-            )
-        for old_val, new_val in LEGACY_EDGE_PROVENANCE_MAP.items():
-            await self._conn.execute(
-                "UPDATE semantic_edges SET created_by = $1 WHERE created_by = $2",
-                new_val.value,
-                old_val,
-            )
+        # Postgres has no PRAGMA user_version: a marker row makes one-time data
+        # migrations run once per graph instead of on every write connect.
+        await self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS puxti_migrations (name TEXT PRIMARY KEY)"
+        )
+        applied = await self._conn.fetchval(
+            "SELECT 1 FROM puxti_migrations WHERE name = $1", _PROVENANCE_MIGRATION
+        )
+        if applied is None:
+            # One transaction, so a failure never records the marker without the data.
+            async with self._conn.transaction():
+                for old_val, new_val in LEGACY_PROVENANCE_MAP.items():
+                    await self._conn.execute(
+                        "UPDATE definitions SET created_by = $1 WHERE created_by = $2",
+                        new_val.value,
+                        old_val,
+                    )
+                for old_val, new_val in LEGACY_EDGE_PROVENANCE_MAP.items():
+                    await self._conn.execute(
+                        "UPDATE semantic_edges SET created_by = $1 WHERE created_by = $2",
+                        new_val.value,
+                        old_val,
+                    )
+                await self._conn.execute(
+                    "INSERT INTO puxti_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING",
+                    _PROVENANCE_MIGRATION,
+                )
 
     @_serialized
     async def close(self) -> None:
