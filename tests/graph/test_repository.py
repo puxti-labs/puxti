@@ -1400,3 +1400,18 @@ async def test_postgres_provenance_migration_runs_once(kg: PostgresKnowledgeGrap
     await kg.connect()
     assert await kg._conn.fetchval("SELECT created_by FROM definitions") == "scan"
     assert await kg._conn.fetchval("SELECT count(*) FROM puxti_migrations") == 1
+
+
+@pytest.mark.parametrize("kg", ["postgres"], indirect=True)
+async def test_postgres_concurrent_connects_after_upgrade(kg: PostgresKnowledgeGraph) -> None:
+    # A graph from before the marker table: concurrent first connects must not
+    # race on creating it.
+    await kg._conn.execute("DROP TABLE puxti_migrations")
+    graphs = [PostgresKnowledgeGraph(kg._dsn) for _ in range(8)]
+    try:
+        await asyncio.gather(*(g.connect() for g in graphs))
+        assert await kg._conn.fetchval("SELECT count(*) FROM puxti_migrations") == 1
+    finally:
+        for g in graphs:
+            if g._conn is not None:
+                await g.close()

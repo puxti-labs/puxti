@@ -51,6 +51,8 @@ from puxti.models import (
 logger = logging.getLogger(__name__)
 
 _PROVENANCE_MIGRATION = "provenance_enum"
+# Arbitrary fixed key for pg_advisory_xact_lock; advisory locks are database-wide.
+_MIGRATION_LOCK_KEY = 0x70757874
 
 
 def _serialized(method):
@@ -162,15 +164,20 @@ class PostgresKnowledgeGraph:
             )
         # Postgres has no PRAGMA user_version: a marker row makes one-time data
         # migrations run once per graph instead of on every write connect.
-        await self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS puxti_migrations (name TEXT PRIMARY KEY)"
-        )
-        applied = await self._conn.fetchval(
-            "SELECT 1 FROM puxti_migrations WHERE name = $1", _PROVENANCE_MIGRATION
-        )
-        if applied is None:
-            # One transaction, so a failure never records the marker without the data.
-            async with self._conn.transaction():
+        # One transaction, so a failure never records the marker without the data.
+        async with self._conn.transaction():
+            # Concurrent first connects after an upgrade would otherwise race on
+            # CREATE TABLE IF NOT EXISTS (a pg_type unique violation) and on the
+            # marker check. The lock is released at commit; a waiter then sees
+            # the committed marker and skips.
+            await self._conn.execute("SELECT pg_advisory_xact_lock($1)", _MIGRATION_LOCK_KEY)
+            await self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS puxti_migrations (name TEXT PRIMARY KEY)"
+            )
+            applied = await self._conn.fetchval(
+                "SELECT 1 FROM puxti_migrations WHERE name = $1", _PROVENANCE_MIGRATION
+            )
+            if applied is None:
                 for old_val, new_val in LEGACY_PROVENANCE_MAP.items():
                     await self._conn.execute(
                         "UPDATE definitions SET created_by = $1 WHERE created_by = $2",
@@ -184,8 +191,7 @@ class PostgresKnowledgeGraph:
                         old_val,
                     )
                 await self._conn.execute(
-                    "INSERT INTO puxti_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING",
-                    _PROVENANCE_MIGRATION,
+                    "INSERT INTO puxti_migrations (name) VALUES ($1)", _PROVENANCE_MIGRATION
                 )
 
     @_serialized
