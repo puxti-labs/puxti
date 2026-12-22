@@ -141,6 +141,16 @@ before the warehouse is rebuilt, is a warning too.
 
 Each finding names the file and line. Errors exit 1; warnings print and exit 0.
 
+```
+bi/charts/revenue.yml:8: error: column 'region' is not in dbt model 'orders'
+bi/datasets/orders.yml:7: error: `sum` needs a numeric column; 'status' is VARCHAR
+✗ 2 error(s), 0 warning(s) in bi
+```
+
+The spec folder and dbt project come from the `bi` and `dbt` connectors in `.puxti.yml`, or
+`--specs-dir` and `--dbt-project-dir`. `--json` prints the same findings as the MCP
+`validate_bi_specs` tool.
+
 ### Validate using artifacts from another job
 
 For a CI job without warehouse access, download `manifest.json` and, if available,
@@ -151,8 +161,9 @@ For a CI job without warehouse access, download `manifest.json` and, if availabl
 puxti validate --dbt-project-dir .
 ```
 
-No dbt command needs to run in this job. If you only have a manifest, use a clean `target/`
-directory so a catalog from a previous build does not get picked up. Checks that need missing
+No dbt command needs to run in this job. A catalog from the same build enables full column
+and type checks for the models whose columns and types it records. If you only have a manifest,
+make sure `target/` holds no `catalog.json` from a different build. Checks that need missing
 column or type information can warn and still exit 0.
 
 ### Generate a fresh catalog before validating
@@ -165,16 +176,6 @@ changed models first if the schema does not yet reflect the changes.
 dbt parse && dbt docs generate
 puxti validate --dbt-project-dir .
 ```
-
-```
-bi/charts/revenue.yml:8: error: column 'region' is not in dbt model 'orders'
-bi/datasets/orders.yml:7: error: `sum` needs a numeric column; 'status' is VARCHAR
-✗ 2 error(s), 0 warning(s) in bi
-```
-
-The spec folder and dbt project come from the `bi` and `dbt` connectors in `.puxti.yml`, or
-`--specs-dir` and `--dbt-project-dir`. `--json` prints the same findings as the MCP
-`validate_bi_specs` tool.
 
 ## Impact of a dbt change in CI
 
