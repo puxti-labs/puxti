@@ -137,14 +137,9 @@ dbt facts come from `target/manifest.json` and, when present, `target/catalog.js
 only knows the columns a model's YAML declares; the catalog has every column and its type. Without
 a catalog, a column nothing declares, or a type nothing records, is a warning rather than an error.
 A column the YAML declares but the catalog lacks, such as one added in the same pull request
-before the warehouse is rebuilt, is a warning too. Run `dbt docs generate` before `puxti validate` in CI so columns and types are checked in full.
+before the warehouse is rebuilt, is a warning too.
 
 Each finding names the file and line. Errors exit 1; warnings print and exit 0.
-
-```bash
-dbt parse && dbt docs generate
-puxti validate --dbt-project-dir .
-```
 
 ```
 bi/charts/revenue.yml:8: error: column 'region' is not in dbt model 'orders'
@@ -155,6 +150,32 @@ bi/datasets/orders.yml:7: error: `sum` needs a numeric column; 'status' is VARCH
 The spec folder and dbt project come from the `bi` and `dbt` connectors in `.puxti.yml`, or
 `--specs-dir` and `--dbt-project-dir`. `--json` prints the same findings as the MCP
 `validate_bi_specs` tool.
+
+### Validate using artifacts from another job
+
+For a CI job without warehouse access, download `manifest.json` and, if available,
+`catalog.json` from the **same build of the project being validated** into the dbt project's
+`target/` directory. Then run:
+
+```bash
+puxti validate --dbt-project-dir .
+```
+
+No dbt command needs to run in this job. A catalog from the same build enables full column
+and type checks for the models whose columns and types it records. If you only have a manifest,
+make sure `target/` holds no `catalog.json` from a different build. Checks that need missing
+column or type information can warn and still exit 0.
+
+### Generate a fresh catalog before validating
+
+If the CI job can access the warehouse, run `dbt docs generate` to include warehouse column
+names and types. The catalog describes the models already built in the target schema, so build
+changed models first if the schema does not yet reflect the changes.
+
+```bash
+dbt parse && dbt docs generate
+puxti validate --dbt-project-dir .
+```
 
 ## Impact of a dbt change in CI
 
