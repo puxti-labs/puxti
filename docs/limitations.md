@@ -69,7 +69,9 @@ The new-name check ignores case, as unquoted SQL identifiers do, so a rename tha
 
 ## Finding entity IDs
 
-Commands like `capture`, `redefine`, and `correct` require a full entity ID (e.g. `model.jaffle_shop.orders.order_date`). If you are not sure of an entity's ID, run `puxti describe` first — it lists all entities with their full IDs.
+Commands like `capture`, `redefine`, and `correct` require a full entity ID (e.g. `model.jaffle_shop.orders.order_date`). The `puxti describe` overview lists ordinary entities by name, not by their full ID; only the proposed metrics table includes full IDs.
+
+Run `puxti graph -o kg.html` and open the generated file. Select the entity in the graph to see its full ID in the details panel, then use that ID with the desired command. MCP clients can also call [`search_entities`](mcp.md) to find the exact ID by name.
 
 ## The `correct` → `redefine` handoff
 
