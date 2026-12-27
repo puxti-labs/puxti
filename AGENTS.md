@@ -15,6 +15,7 @@ reviewable GitHub PRs. Commands are registered in `src/puxti/cli/__init__.py`
 - `src/puxti/cli/` — entry point. One Typer command per module (`capture.py`,
   `scan.py`, …); `_app.py` holds the Typer apps, `_shared.py` the console/runner
   helpers, and `__init__.py` assembles `app` (import order = help listing order).
+  The `describe` overview displays entity IDs for use with other commands.
 - `src/puxti/core/` — engine. `scanner.py` populates the graph from producer
   connectors; `capture.py` and `redefine.py` propagate changes; `corrector.py`
   fixes inferred definitions; `graph.py` is the high-level graph interface;
