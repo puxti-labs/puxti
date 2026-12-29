@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `puxti describe` now shows full entity IDs for ordinary entities in the overview, including when filtered by project.
+
 ### Changed
 
 - `puxti describe`, `puxti graph` and the MCP tools `describe_entity` and `definition_history` now report `created_by` as `parsed`, `llm_inferred`, `user_confirmed` or `user_created`. Opening a SQLite or Postgres graph for writing performs a one-way migration. `import` becomes `parsed`, `scan` becomes `llm_inferred`, `llm` becomes `user_confirmed` and `user` becomes `user_created`. Legacy `correct` becomes `user_created` for definitions and `user_confirmed` for semantic edges.

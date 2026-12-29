@@ -5,6 +5,7 @@ from typing import Optional
 import typer
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from puxti.cli._app import app
 from puxti.cli._shared import _run, console, err_console
@@ -52,7 +53,7 @@ def describe(
 ) -> None:
     """Display the current state of the Knowledge Graph.
 
-    Without --entity: shows all entities with their definitions and all
+    Without --entity: shows all entities with their IDs, definitions, and
     semantic edges in a summary view. Use --project to filter by project.
 
     With --entity: shows full definition and all semantic edges
@@ -172,6 +173,7 @@ async def _run_describe(entity: str | None, project: str | None = None) -> None:
                 )
                 table.add_column("Name", style="bold", no_wrap=True)
                 table.add_column("Type", style="dim", no_wrap=True)
+                table.add_column("Entity ID", style="dim", overflow="fold")
                 table.add_column("Ver", justify="right", style="dim", no_wrap=True)
                 table.add_column("Definition")
 
@@ -180,7 +182,9 @@ async def _run_describe(entity: str | None, project: str | None = None) -> None:
                     desc = definition.description if definition else "[dim]no definition[/dim]"
                     if len(desc) > 80:
                         desc = desc[:77] + "..."
-                    table.add_row(entity_obj.name, entity_obj.type.value, ver, desc)
+                    table.add_row(
+                        entity_obj.name, entity_obj.type.value, Text(entity_obj.id), ver, desc
+                    )
 
                 console.print(table)
                 console.print()

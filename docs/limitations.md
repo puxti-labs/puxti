@@ -67,10 +67,6 @@ The new-name check ignores case, as unquoted SQL identifiers do, so a rename tha
 
 `capture` rewrites the source model and the models that `ref()` it directly. Deeper models are listed as unverified, since without column lineage puxti cannot tell where their copy of the column comes from. Merge the first PR, then run `capture` again on the intermediate model's column to reach the next level. See [Commands](commands.md#renames-reach-direct-dependents-only).
 
-## Finding entity IDs
-
-Commands like `capture`, `redefine`, and `correct` require a full entity ID (e.g. `model.jaffle_shop.orders.order_date`). If you are not sure of an entity's ID, run `puxti describe` first — it lists all entities with their full IDs.
-
 ## The `correct` → `redefine` handoff
 
 When you classify a correction as a "real change", Puxti prints the `redefine` command to run next and asks whether to run it immediately. Press Enter or anything other than `y` to keep the copy-paste workflow.

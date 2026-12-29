@@ -309,6 +309,9 @@ puxti describe --project jaffle_shop
 puxti describe --entity "model.jaffle_shop.orders"
 ```
 
+The overview includes an `Entity ID` column for each project and for proposed
+metrics. Use these IDs with `capture`, `redefine`, `correct` or `describe --entity`.
+
 ---
 
 ## Step 3b — Visualize the graph
