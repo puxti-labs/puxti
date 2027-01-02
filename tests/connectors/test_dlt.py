@@ -209,3 +209,15 @@ def test_dataset_name_types(project):
     mixed = _connector(project, dataset_name={1: "a", "shop": 2})
     assert mixed.config["dataset_name"] == {"1": "a", "shop": "2"}
     assert connector_fingerprint(mixed, [mixed]) is not None
+
+
+@pytest.mark.parametrize("parent", [[], {"a": 1}, 3])
+async def test_schema_with_a_malformed_parent_is_skipped(project, caplog, parent):
+    (project / "schemas" / "bad.schema.json").write_text(
+        json.dumps({"name": "bad", "tables": {"t": {"parent": parent}}})
+    )
+    connector = _connector(project)
+    assert len(await connector.extract_entities()) == 7
+    assert "parent of table 't'" in caplog.text
+    (project / "schemas" / "shop.schema.yaml").unlink()
+    assert not await _connector(project).health_check()

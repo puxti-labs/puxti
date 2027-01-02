@@ -22,7 +22,7 @@ from puxti.connectors.registry import build_configured_connectors
 from puxti.core.capture import SemanticCapture, _build_user_message
 from puxti.core.graph import KnowledgeGraph
 from puxti.core.ingestion import CONNECTOR as INGESTION_CONNECTOR
-from puxti.core.ingestion import ingestion_readers, is_ingestion_id
+from puxti.core.ingestion import ingestion_readers, ingestion_table_id, is_ingestion_id
 from puxti.llm import COST_UNKNOWN_HINT
 from puxti.models import ChangeEvent, ChangeType, PropagationResult, UnverifiedReason
 from puxti.propagation.engine import PropagationEngine
@@ -177,7 +177,22 @@ async def _run_capture(
         # get_structural_dependents will fall back to name-based resolution,
         # so the LLM still gets correct lineage context in most cases.
         entity_in_graph = await graph.get_entity_by_id(entity)
-        if not entity_in_graph:
+        if not entity_in_graph and from_ingestion:
+            # No name fallback for dlt: without the table there is nothing to follow,
+            # and "nothing reads it" would hide a mistyped ID.
+            table_id = ingestion_table_id(entity)
+            if not await graph.get_entity_by_id(table_id):
+                err_console.print(
+                    f"[red]Error:[/red] dlt table [bold]{escape(table_id)}[/bold] is not in the "
+                    "Knowledge Graph. Check the ID with [bold]puxti describe[/bold], or run "
+                    "[bold]puxti scan[/bold] if the table is new."
+                )
+                raise typer.Exit(1)
+            console.print(
+                f"[yellow]Note:[/yellow] Column [bold]{escape(entity)}[/bold] is not in the "
+                f"Knowledge Graph. Listing what reads its table, {escape(table_id)}."
+            )
+        elif not entity_in_graph:
             # Try the parent model entity (strip column suffix) as a hint
             parent_id = entity.rsplit(".", 1)[0] if "." in entity else None
             parent_hint = ""

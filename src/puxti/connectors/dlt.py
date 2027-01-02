@@ -294,6 +294,8 @@ def _parse_schema_file(path: Path) -> _DltSchema:
             column is None or isinstance(column, dict) for column in columns.values()
         ):
             raise ValueError(f"columns of table {table_name!r} are not mappings")
+        if not isinstance(table.get("parent"), str | None):
+            raise ValueError(f"parent of table {table_name!r} is not a table name")
         tables[str(table_name)] = {
             **table,
             "columns": {str(c): column or {} for c, column in columns.items()},

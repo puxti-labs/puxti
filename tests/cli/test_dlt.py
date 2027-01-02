@@ -118,7 +118,8 @@ def test_impact_never_falls_back_to_a_model_with_the_same_name(shop):
     assert shop.impact("table.dlt.shop.orders__items.sku") == set()
 
 
-def _capture(shop, *extra, entity=COLUMN, token="t", repo=("--repo", "acme/data"), **kwargs):
+def _capture(shop, *extra, entity=COLUMN, token="t", repo=("--repo", "acme/data"),
+             exit_code=0, **kwargs):
     shop.capture_backend.input_cost_per_mtok = None
     shop.capture_backend.output_cost_per_mtok = None
     shop.capture_backend.count_input_tokens = AsyncMock(
@@ -142,8 +143,8 @@ def _capture(shop, *extra, entity=COLUMN, token="t", repo=("--repo", "acme/data"
             "--description", "renamed upstream", *repo, *extra, **kwargs,
         )
     github.open_pr.assert_not_called()
-    assert result.exit_code == 0, result.output
-    return out.split("Affected entities", 1)[1]
+    assert result.exit_code == exit_code, result.output
+    return out
 
 
 def test_capture_dry_run_lists_readers_only(shop):
@@ -275,3 +276,21 @@ def test_rescan_drops_a_view_link_too(shop):
     config.write_text(config.read_text().replace("raw_shop", "other"))
     shop.run("scan")
     assert shop.impact("table.dlt.shop.orders__items") == set()
+
+
+def test_capture_on_an_unknown_table_stops_before_the_llm(shop):
+    shop.run("scan")
+    out = _capture(shop, entity="table.dlt.shop.ordres.amount", exit_code=1)
+    assert "dlt table table.dlt.shop.ordres is not in the Knowledge Graph" in out
+    assert "reads this dlt table" not in out
+    assert "by model name" not in out
+    shop.capture_backend.complete.assert_not_awaited()
+    assert shop.rows("SELECT count(*) FROM definitions") == [(0,)]
+
+
+def test_capture_on_an_unknown_column_lists_the_readers_of_its_table(shop):
+    shop.run("scan")
+    out = _capture(shop, "--dry-run", entity="table.dlt.shop.orders.amuont")
+    assert "Column table.dlt.shop.orders.amuont is not in the Knowledge Graph" in out
+    assert "by model name" not in out
+    assert "model.shop.stg_orders: reads a table dlt loads" in out

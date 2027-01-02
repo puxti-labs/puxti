@@ -4,6 +4,8 @@
 
 `puxti scan` is safe to re-run at any time — it upserts entities and definitions, so new models and columns will be added and existing ones updated. Nothing re-scans for you, but the MCP tools (`stale`) and `puxti health` say when the graph no longer matches your files, and `puxti scan --if-changed` re-scans only then. Run it again whenever you add models, rename columns in your dbt layer, or change descriptions in yml files.
 
+A re-scan does not remove lineage edges the files no longer contain, except links to dlt tables. A dbt model that drops a `ref()`, or a SQL view edited to read another table, keeps its old edge, so `puxti impact` and `puxti capture` can list something that no longer reads the entity. `puxti purge` followed by a scan clears them, but purge also deletes the project's definitions. Tracked in [#131](https://github.com/puxti-labs/puxti/issues/131).
+
 ## Staleness with several repositories in one graph
 
 Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, BI specs always record `bi`, and dlt always records `dlt`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
