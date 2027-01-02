@@ -16,6 +16,7 @@ parsed fine, but a column rename patches the file as a whole, so sibling
 views in the same file may be touched by the same rename.
 """
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,8 @@ from puxti.models import (
     UnverifiedEntity,
     UnverifiedReason,
 )
+
+logger = logging.getLogger(__name__)
 
 SQLREF_PREFIX = "sqlref."
 
@@ -92,7 +95,8 @@ class SqlViewsConnector(BaseConnector):
     def _parse_file(self, sql_file: Path) -> list[_ParsedView]:
         try:
             statements = sqlglot.parse(sql_file.read_text(), read=self.dialect)
-        except (sqlglot.errors.ParseError, OSError):
+        except (sqlglot.errors.SqlglotError, OSError, UnicodeDecodeError) as exc:
+            logger.warning("Skipping SQL file %s: %s", sql_file, exc)
             return []
 
         views: list[_ParsedView] = []

@@ -1,4 +1,5 @@
 import ast
+import logging
 import re
 from datetime import date
 from pathlib import Path
@@ -15,6 +16,8 @@ from puxti.models import (
     UnverifiedEntity,
     UnverifiedReason,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class AirflowConnector(BaseConnector):
@@ -49,7 +52,8 @@ class AirflowConnector(BaseConnector):
             try:
                 source = dag_file.read_text()
                 tree = ast.parse(source)
-            except (SyntaxError, OSError):
+            except (SyntaxError, OSError) as exc:
+                logger.warning("Skipping DAG file %s: %s", dag_file, exc)
                 continue
 
             dag_id = _extract_dag_id(tree, dag_file.stem)

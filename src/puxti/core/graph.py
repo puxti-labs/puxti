@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 import aiosqlite
 
-from puxti.core.ingestion import INGESTION_ID_PREFIX, is_ingestion_id
+from puxti.core.ingestion import is_ingestion_id
 from puxti.models import (
     LEGACY_EDGE_PROVENANCE_MAP,
     LEGACY_PROVENANCE_MAP,
@@ -331,6 +331,7 @@ class GraphStore(Protocol):
     async def get_entity_by_name(self, name: str, connector: str) -> Entity | None: ...
     async def get_entity_by_id(self, entity_id: str) -> Entity | None: ...
     async def get_all_entity_ids(self) -> list[str]: ...
+    async def get_connector_entity_ids(self, connector: str) -> list[str]: ...
     async def has_entities(self) -> bool: ...
     async def filter_existing_entity_ids(self, entity_ids: list[str]) -> list[str]: ...
     async def get_all_entities_with_definitions(
@@ -347,7 +348,13 @@ class GraphStore(Protocol):
 
     # Structural lineage edges
     async def upsert_edge(self, edge: Edge) -> None: ...
-    async def delete_ingestion_links(self, from_ids: list[str]) -> None: ...
+    async def replace_lineage(
+        self,
+        connector: str,
+        from_ids: list[str],
+        edges: list[Edge],
+        read_connectors: set[str] | None = None,
+    ) -> int: ...
     async def get_structural_dependents(self, entity_id: str) -> list[Entity]: ...
     async def get_structural_ancestors(self, entity_id: str) -> list[tuple[Entity, int]]: ...
     async def get_structural_dependents_with_depth(
@@ -392,6 +399,47 @@ class GraphStore(Protocol):
 
 # Ids per IN (...) query, well under SQLite's bound-parameter limit.
 _IN_BATCH = 500
+
+# Target of an edge whose reference no scanned connector owns (puxti.core.resolution).
+UNRESOLVED_ID_PREFIX = "sqlref."
+
+_UPSERT_EDGE = """
+    INSERT INTO lineage_edges (from_id, to_id, connector, type)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(from_id, to_id, connector) DO UPDATE SET type=excluded.type
+"""
+
+
+def is_stale_edge(
+    edges: list[Edge], read_connectors: set[str] | None
+) -> Callable[[str, str, str | None], bool]:
+    """A test for stored edges (from, to, connector owning the target) that `edges`
+    replaces: true when the edge is no longer among them.
+
+    An edge can also be missing because its target's connector was not scanned, or
+    found nothing: the reference is still in the file but resolves to nothing, or
+    past the unread dbt source to the dlt table behind it. So when `read_connectors`
+    is given, an entity with such a reference keeps its edges to entities of any
+    connector that was not read."""
+    current = {(e.from_entity_id, e.to_entity_id) for e in edges}
+    unresolved = {
+        e.from_entity_id
+        for e in edges
+        if e.to_entity_id.startswith(UNRESOLVED_ID_PREFIX)
+        or (is_ingestion_id(e.to_entity_id) and not is_ingestion_id(e.from_entity_id))
+    }
+
+    def is_stale(from_id: str, to_id: str, target_connector: str | None) -> bool:
+        if (from_id, to_id) in current:
+            return False
+        unread = (
+            read_connectors is not None
+            and target_connector is not None
+            and target_connector not in read_connectors
+        )
+        return not (unread and from_id in unresolved)
+
+    return is_stale
 
 
 async def _name_fallback(graph: Any, entity_id: str) -> list[Entity]:
@@ -641,6 +689,13 @@ class SqliteKnowledgeGraph:
         async with self._db.execute("SELECT id FROM entities ORDER BY id") as cur:
             return [row["id"] for row in await cur.fetchall()]
 
+    async def get_connector_entity_ids(self, connector: str) -> list[str]:
+        """IDs of the entities a connector owns."""
+        async with self._db.execute(
+            "SELECT id FROM entities WHERE source_connector=? ORDER BY id", (connector,)
+        ) as cur:
+            return [row["id"] for row in await cur.fetchall()]
+
     async def has_entities(self) -> bool:
         if "entities" in self._missing_tables:
             return False
@@ -790,25 +845,51 @@ class SqliteKnowledgeGraph:
 
     async def upsert_edge(self, edge: Edge) -> None:
         await self._db.execute(
-            """
-            INSERT INTO lineage_edges (from_id, to_id, connector, type)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(from_id, to_id, connector) DO UPDATE SET type=excluded.type
-            """,
+            _UPSERT_EDGE,
             (edge.from_entity_id, edge.to_entity_id, edge.connector, edge.type.value),
         )
         await self._db.commit()
 
-    async def delete_ingestion_links(self, from_ids: list[str]) -> None:
-        """Delete the lineage edges from any of from_ids to a dlt table."""
-        for i in range(0, len(from_ids), _IN_BATCH):
-            chunk = from_ids[i : i + _IN_BATCH]
-            placeholders = ",".join("?" * len(chunk))
-            await self._db.execute(
-                f"DELETE FROM lineage_edges WHERE from_id IN ({placeholders}) AND to_id LIKE ?",
-                (*chunk, f"{INGESTION_ID_PREFIX}%"),
+    async def replace_lineage(
+        self,
+        connector: str,
+        from_ids: list[str],
+        edges: list[Edge],
+        read_connectors: set[str] | None = None,
+    ) -> int:
+        """Make `edges` the only lineage `connector` has from any of `from_ids`, in
+        one transaction. Edges another connector wrote, or from other entities, stay.
+        With `read_connectors`, so do edges whose target nobody read (see
+        is_stale_edge). Returns how many edges were removed."""
+        is_stale = is_stale_edge(edges, read_connectors)
+        try:
+            stale: list[tuple[str, str, str]] = []
+            for i in range(0, len(from_ids), _IN_BATCH):
+                chunk = from_ids[i : i + _IN_BATCH]
+                placeholders = ",".join("?" * len(chunk))
+                async with self._db.execute(
+                    "SELECT le.from_id, le.to_id, e.source_connector FROM lineage_edges le "
+                    "LEFT JOIN entities e ON e.id = le.to_id "
+                    f"WHERE le.connector=? AND le.from_id IN ({placeholders})",
+                    (connector, *chunk),
+                ) as cur:
+                    stale += [
+                        (row["from_id"], row["to_id"], connector)
+                        for row in await cur.fetchall()
+                        if is_stale(row["from_id"], row["to_id"], row["source_connector"])
+                    ]
+            await self._db.executemany(
+                "DELETE FROM lineage_edges WHERE from_id=? AND to_id=? AND connector=?", stale
             )
-        await self._db.commit()
+            await self._db.executemany(
+                _UPSERT_EDGE,
+                [(e.from_entity_id, e.to_entity_id, connector, e.type.value) for e in edges],
+            )
+            await self._db.commit()
+        except BaseException:
+            await self._db.rollback()
+            raise
+        return len(stale)
 
     async def get_structural_dependents(self, entity_id: str) -> list[Entity]:
         """Return direct structural dependents (single-hop LINEAGE). Falls back to name lookup.

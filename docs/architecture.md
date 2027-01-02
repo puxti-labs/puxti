@@ -237,7 +237,12 @@ User confirms semantic edges as a group
 Write semantic edges to knowledge graph
 ```
 
-`scan` is safe to re-run. It upserts entities and definitions, so new models
+`scan` is safe to re-run. Each connector's lineage is replaced in one
+transaction: edges it wrote for entities it owns are dropped when the files no
+longer contain them. dbt node IDs name their project, so a missing node is
+cleaned up only when it is the project's own, not an installed package's; every
+other connector counts as one project per graph. Links to a connector this scan
+did not read stay while the reference behind them is unresolved. It upserts entities and definitions, so new models
 and columns are added and existing ones updated.
 
 ### 5.2 `capture` — propagate a structural change
@@ -494,8 +499,7 @@ dlt tables are matched separately, in `core/ingestion.py`: after every connector
 is scanned, each dbt source gets an edge to the dlt table with the same dataset
 and table name. Names are compared as they appear in the schema file, ignoring
 case, since dlt has already normalized them. Sources in two databases that match
-one table are not linked. Each scan first drops the links its entities had, so a
-corrected `dataset_name` leaves no stale one. A `sqlref.<dataset>.<table>`
+one table are not linked. A `sqlref.<dataset>.<table>`
 placeholder nothing else claims resolves to that dbt source, or to the dlt table
 when there is not exactly one. `capture` on a dlt table or column follows these edges
 and skips the connectors' own propagation, which finds models by name and would

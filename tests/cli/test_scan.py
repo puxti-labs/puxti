@@ -42,6 +42,7 @@ def test_scan_happy_path_prints_summary():
 
     mock_dbt = MagicMock()
     mock_dbt.name = "dbt"
+    mock_dbt.extract_entities = AsyncMock(return_value=[])
     mock_dbt.source_fingerprint.return_value = None
 
     with (

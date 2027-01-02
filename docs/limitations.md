@@ -4,11 +4,19 @@
 
 `puxti scan` is safe to re-run at any time — it upserts entities and definitions, so new models and columns will be added and existing ones updated. Nothing re-scans for you, but the MCP tools (`stale`) and `puxti health` say when the graph no longer matches your files, and `puxti scan --if-changed` re-scans only then. Run it again whenever you add models, rename columns in your dbt layer, or change descriptions in yml files.
 
-A re-scan does not remove lineage edges the files no longer contain, except links to dlt tables. A dbt model that drops a `ref()`, or a SQL view edited to read another table, keeps its old edge, so `puxti impact` and `puxti capture` can list something that no longer reads the entity. `puxti purge` followed by a scan clears them, but purge also deletes the project's definitions. Tracked in [#131](https://github.com/puxti-labs/puxti/issues/131).
+A re-scan replaces each connector's lineage, so a dependency that is gone from the files is gone from `puxti impact` and `puxti capture` too. That includes the edges of a model, view or other entity you deleted or renamed. The entity itself and its definitions stay, and `puxti describe` still shows it; `puxti purge` removes them, with the rest of the project.
+
+Old lineage is kept where puxti cannot tell that it is gone:
+
+- A connector that finds nothing at all keeps what it had, since a wrong path looks the same as an empty project. `puxti scan` warns when that happens.
+- A connector that is not part of the scan (removed from `.puxti.yml`, or dbt without `--dbt-project-dir`) keeps its lineage. A SQL view or BI spec with a reference that no longer resolves keeps its links to that connector too, and to one that found nothing.
+- Models of an installed dbt package have the same ID in every project that installs it, so removing a package, or a model from it, keeps their lineage.
+
+`puxti purge` clears all of these. In the other direction, a file that fails to parse (a DAG or a SQL view with a syntax error) is logged and loses its lineage until it is fixed and scanned again.
 
 ## Staleness with several repositories in one graph
 
-Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, BI specs always record `bi`, and dlt always records `dlt`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
+Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, BI specs always record `bi`, and dlt always records `dlt`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Scanning one also removes the other's lineage for that connector, because its entities are missing from the files just scanned. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
 
 A scan recorded by an earlier puxti version kept no separate settings hash or version, so a difference there reads as stale with the combined reason `changed since the last scan (files, connector settings or puxti version)` until the next scan.
 
