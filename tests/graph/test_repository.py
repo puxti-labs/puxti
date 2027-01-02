@@ -1417,33 +1417,97 @@ async def test_postgres_concurrent_connects_after_upgrade(kg: PostgresKnowledgeG
                 await g.close()
 
 
-async def test_delete_ingestion_links(kg: GraphStore) -> None:
-    """Only edges from the given entities to dlt tables go."""
-    def edge(from_id: str, to_id: str, connector: str = "dlt") -> Edge:
-        return Edge(from_entity_id=from_id, to_entity_id=to_id,
-                    type=EdgeType.DEPENDS_ON, connector=connector)
+def _lineage(from_id: str, to_id: str, connector: str = "dbt") -> Edge:
+    return Edge(from_entity_id=from_id, to_entity_id=to_id,
+                type=EdgeType.DEPENDS_ON, connector=connector)
 
-    kept = [
-        edge("source.b.raw.orders", "table.dlt.shop.orders"),
-        edge("table.dlt.shop.orders__items", "table.dlt.shop.orders"),
-        edge("view.public.v", "model.a.orders", "sql_views"),
-    ]
-    dropped = [
-        edge("source.a.raw.orders", "table.dlt.shop.orders"),
-        edge("view.public.v", "table.dlt.shop.orders", "sql_views"),
-    ]
+
+async def _seed_lineage(kg: GraphStore, edges: list[Edge]) -> None:
     # Only edges between known entities are listed.
-    for id_ in {i for e in kept + dropped for i in (e.from_entity_id, e.to_entity_id)}:
+    for id_ in {i for e in edges for i in (e.from_entity_id, e.to_entity_id)}:
         await kg.upsert_entity(
             Entity(id=id_, name=id_, type=EntityType.TABLE, source_connector="test")
         )
-    for e in kept + dropped:
+    for e in edges:
         await kg.upsert_edge(e)
-    await kg.delete_ingestion_links([])
-    assert len(await kg.get_all_lineage_edges()) == 5
-    # More IDs than one IN (...) batch holds.
-    await kg.delete_ingestion_links(
-        ["source.a.raw.orders", *(f"model.a.m{i}" for i in range(600)), "view.public.v"]
-    )
-    left = {(e.from_entity_id, e.to_entity_id) for e in await kg.get_all_lineage_edges()}
-    assert left == {(e.from_entity_id, e.to_entity_id) for e in kept}
+
+
+async def _listed(kg: GraphStore) -> set[tuple[str, str, str]]:
+    return {(e.from_entity_id, e.to_entity_id, e.connector)
+            for e in await kg.get_all_lineage_edges()}
+
+
+async def test_replace_lineage(kg: GraphStore) -> None:
+    await _seed_lineage(kg, [
+        _lineage("a", "old"), _lineage("a", "same"), _lineage("gone", "old"),
+        _lineage("a", "old", "dlt"),   # another connector's edge
+        _lineage("b", "old"),          # an entity outside the scope
+        _lineage("new", "new"),        # known IDs for the edge written below
+    ])
+    # More IDs than one IN (...) batch holds, with a duplicate edge.
+    from_ids = ["a", *(f"m{i}" for i in range(600)), "gone"]
+    edges = [_lineage("a", "same"), _lineage("a", "new"), _lineage("a", "new")]
+    assert await kg.replace_lineage("dbt", from_ids, edges) == 2
+    expected = {
+        ("a", "same", "dbt"), ("a", "new", "dbt"), ("a", "old", "dlt"),
+        ("b", "old", "dbt"), ("new", "new", "dbt"),
+    }
+    assert await _listed(kg) == expected
+    assert await kg.replace_lineage("dbt", from_ids, edges) == 0
+    assert await kg.replace_lineage("dbt", [], []) == 0
+    assert await _listed(kg) == expected
+
+
+async def test_replace_lineage_is_all_or_nothing(kg: GraphStore) -> None:
+    await _seed_lineage(kg, [_lineage("a", "old")])
+    broken = _lineage("a", "new").model_copy(update={"to_entity_id": None})
+    with pytest.raises(Exception):
+        await kg.replace_lineage("dbt", ["a"], [broken])
+    assert await _listed(kg) == {("a", "old", "dbt")}
+    await kg.upsert_edge(_lineage("old", "a"))  # the connection still works
+    assert len(await _listed(kg)) == 2
+
+
+async def test_replace_lineage_keeps_unread_targets_of_unresolved_references(
+    kg: GraphStore,
+) -> None:
+    for id_, connector in (
+        ("v", "sql_views"), ("w", "sql_views"), ("m", "dbt"), ("t", "prisma"), ("t2", "prisma"),
+    ):
+        await kg.upsert_entity(Entity(id=id_, name=id_, type=EntityType.TABLE,
+                                      source_connector=connector))
+    views = "sql_views"
+    for e in (_lineage("v", "m", views), _lineage("v", "t", views), _lineage("w", "t2", views)):
+        await kg.upsert_edge(e)
+    # Prisma was not read. v still has a reference nobody owns; w has none left.
+    edges = [_lineage("v", "sqlref.users", views)]
+    assert await kg.replace_lineage(views, ["v", "w"], edges, {"dbt", "sql_views"}) == 2
+    assert await _listed(kg) == {("v", "t", views)}
+    # Prisma was read and does not have it.
+    assert await kg.replace_lineage(views, ["v", "w"], edges, {"sql_views", "prisma"}) == 1
+    assert await _listed(kg) == set()
+
+
+@pytest.mark.parametrize("kg", ["postgres"], indirect=True)
+async def test_concurrent_replace_lineage_does_not_deadlock(kg: PostgresKnowledgeGraph) -> None:
+    edges = [_lineage(f"m{i}", f"m{i + 1}") for i in range(3000)]
+    ids = [e.from_entity_id for e in edges]
+    other = PostgresKnowledgeGraph(kg._dsn)
+    await other.connect()
+    try:
+        for _ in range(3):
+            await asyncio.gather(
+                kg.replace_lineage("dbt", ids, edges),
+                other.replace_lineage("dbt", ids, edges[::-1]),
+            )
+        assert await kg._conn.fetchval("SELECT count(*) FROM lineage_edges") == 3000
+    finally:
+        await other.close()
+
+
+async def test_get_connector_entity_ids(kg: GraphStore) -> None:
+    for id_, connector in (("m1", "dbt"), ("m2", "dbt"), ("v", "sql_views")):
+        await kg.upsert_entity(Entity(id=id_, name=id_, type=EntityType.MODEL,
+                                      source_connector=connector))
+    assert await kg.get_connector_entity_ids("dbt") == ["m1", "m2"]
+    assert await kg.get_connector_entity_ids("bi") == []

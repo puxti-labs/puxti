@@ -29,11 +29,11 @@ from puxti.core.graph import (
     _to_entity_with_definition,
     _to_semantic_edge,
     _walk_with_fallback,
+    is_stale_edge,
     scan_run_insert,
     scan_run_select,
     scan_run_values,
 )
-from puxti.core.ingestion import INGESTION_ID_PREFIX
 from puxti.models import (
     LEGACY_EDGE_PROVENANCE_MAP,
     LEGACY_PROVENANCE_MAP,
@@ -54,6 +54,14 @@ logger = logging.getLogger(__name__)
 _PROVENANCE_MIGRATION = "provenance_enum"
 # Arbitrary fixed key for pg_advisory_xact_lock; advisory locks are database-wide.
 _MIGRATION_LOCK_KEY = 0x70757874
+_LINEAGE_LOCK_KEY = 0x70757874696C  # any other fixed key
+
+
+_UPSERT_EDGE = """
+    INSERT INTO lineage_edges (from_id, to_id, connector, type)
+    VALUES ($1, $2, $3, $4)
+    ON CONFLICT (from_id, to_id, connector) DO UPDATE SET type = EXCLUDED.type
+"""
 
 
 def _serialized(method):
@@ -292,6 +300,14 @@ class PostgresKnowledgeGraph:
         return [row["id"] for row in rows]
 
     @_serialized
+    async def get_connector_entity_ids(self, connector: str) -> list[str]:
+        """IDs of the entities a connector owns."""
+        rows = await self._conn.fetch(
+            "SELECT id FROM entities WHERE source_connector = $1 ORDER BY id", connector
+        )
+        return [row["id"] for row in rows]
+
+    @_serialized
     async def has_entities(self) -> bool:
         if "entities" in self._missing_tables:
             return False
@@ -444,11 +460,7 @@ class PostgresKnowledgeGraph:
     @_serialized
     async def upsert_edge(self, edge: Edge) -> None:
         await self._conn.execute(
-            """
-            INSERT INTO lineage_edges (from_id, to_id, connector, type)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (from_id, to_id, connector) DO UPDATE SET type = EXCLUDED.type
-            """,
+            _UPSERT_EDGE,
             edge.from_entity_id,
             edge.to_entity_id,
             edge.connector,
@@ -456,13 +468,43 @@ class PostgresKnowledgeGraph:
         )
 
     @_serialized
-    async def delete_ingestion_links(self, from_ids: list[str]) -> None:
-        """Delete the lineage edges from any of from_ids to a dlt table."""
-        await self._conn.execute(
-            "DELETE FROM lineage_edges WHERE from_id = ANY($1::text[]) AND to_id LIKE $2",
-            from_ids,
-            f"{INGESTION_ID_PREFIX}%",
-        )
+    async def replace_lineage(
+        self,
+        connector: str,
+        from_ids: list[str],
+        edges: list[Edge],
+        read_connectors: set[str] | None = None,
+    ) -> int:
+        """Make `edges` the only lineage `connector` has from any of `from_ids`, in
+        one transaction. Edges another connector wrote, or from other entities, stay.
+        With `read_connectors`, so do edges whose target nobody read (see
+        is_stale_edge). Returns how many edges were removed."""
+        is_stale = is_stale_edge(edges, read_connectors)
+        async with self._conn.transaction():
+            # Scans running at once (two CI jobs) would lock the same rows in
+            # different orders and deadlock; the second waits instead.
+            await self._conn.execute("SELECT pg_advisory_xact_lock($1)", _LINEAGE_LOCK_KEY)
+            rows = await self._conn.fetch(
+                "SELECT le.from_id, le.to_id, e.source_connector FROM lineage_edges le "
+                "LEFT JOIN entities e ON e.id = le.to_id "
+                "WHERE le.connector = $1 AND le.from_id = ANY($2::text[])",
+                connector,
+                from_ids,
+            )
+            stale = [
+                (row["from_id"], row["to_id"], connector)
+                for row in rows
+                if is_stale(row["from_id"], row["to_id"], row["source_connector"])
+            ]
+            await self._conn.executemany(
+                "DELETE FROM lineage_edges WHERE from_id = $1 AND to_id = $2 AND connector = $3",
+                stale,
+            )
+            await self._conn.executemany(
+                _UPSERT_EDGE,
+                [(e.from_entity_id, e.to_entity_id, connector, e.type.value) for e in edges],
+            )
+        return len(stale)
 
     @_serialized
     async def get_structural_dependents(self, entity_id: str) -> list[Entity]:

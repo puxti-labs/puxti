@@ -6,6 +6,10 @@
 
 - **dlt connector: the ingestion layer above dbt sources.** `connectors.dlt` in `.puxti.yml` reads the schemas a dlt pipeline exports (YAML or JSON). Tables and columns become entities, nested tables depend on their parent, and `puxti scan` links each dbt source to the dlt table it reads by dataset and table name, listing the tables no source reads. `puxti impact` works from a dlt table or column, and `puxti capture` on one lists what reads it for review by hand, without a repo or GitHub token. Set `dataset_name`, since dlt schema files do not record it; it takes one name, or a mapping of schema name to dataset. See [Configuration](docs/configuration.md#dlt). ([#123](https://github.com/puxti-labs/puxti/issues/123))
 
+### Fixed
+
+- **A re-scan no longer keeps lineage the files dropped.** `puxti scan` only added edges, so a model that stopped using a `ref()`, an edited SQL view, or a deleted or renamed model stayed in `puxti impact` and `puxti capture`. Each connector's lineage is now replaced in one transaction, and the first scan after upgrading cleans existing graphs. Entities and definitions are kept. A connector that finds nothing keeps its lineage and warns, and links to a connector the scan did not read are kept. Two repositories that share a graph and configure the same connector other than dbt now replace each other's lineage for it; give each its own graph. Airflow DAG and SQL view files that cannot be parsed are now logged instead of skipped silently. `puxti scan` also lists unresolved references when `sql_views` is the only connector. ([#131](https://github.com/puxti-labs/puxti/issues/131))
+
 ## [0.24.0] — 2026-12-29
 
 ### Changed

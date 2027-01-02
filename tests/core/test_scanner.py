@@ -54,7 +54,8 @@ def _make_backend(payload: dict) -> MagicMock:
 def _make_graph() -> MagicMock:
     graph = MagicMock()
     graph.upsert_entity = AsyncMock()
-    graph.upsert_edge = AsyncMock()
+    graph.replace_lineage = AsyncMock(return_value=0)
+    graph.get_connector_entity_ids = AsyncMock(return_value=[])
     graph.upsert_definition = AsyncMock()
     graph.upsert_semantic_edge = AsyncMock()
     graph.get_latest_definition = AsyncMock(return_value=None)
@@ -68,6 +69,8 @@ def _make_connector(
     seeds: dict[str, str] | None = None,
 ) -> MagicMock:
     connector = MagicMock()
+    connector.name = "dbt"
+    connector.owns_entity = MagicMock(return_value=True)
     connector.extract_entities = AsyncMock(
         return_value=entities or [ORDERS_ENTITY, CUSTOMERS_ENTITY]
     )
@@ -887,7 +890,7 @@ async def test_scan_resolves_sqlref_edges_with_reference_index():
         reference_index={"users": "table.prisma.User"},
     )
 
-    upserted = graph.upsert_edge.await_args_list[0].args[0]
+    upserted = graph.replace_lineage.await_args.args[2][0]
     assert upserted.to_entity_id == "table.prisma.User"
     assert upserted.metadata["resolved_from"] == "users"
 
@@ -903,7 +906,7 @@ async def test_scan_keeps_and_reports_unresolved_sqlref_edges():
         reference_index={},
     )
 
-    upserted = graph.upsert_edge.await_args_list[0].args[0]
+    upserted = graph.replace_lineage.await_args.args[2][0]
     assert upserted.to_entity_id == "sqlref.users"
     printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
     assert "users" in printed and "unresolved" in printed
@@ -917,7 +920,7 @@ async def test_scan_without_reference_index_leaves_edges_untouched():
 
     await scanner.scan(connector, graph, interactive=False, console=console)
 
-    upserted = graph.upsert_edge.await_args_list[0].args[0]
+    upserted = graph.replace_lineage.await_args.args[2][0]
     assert upserted.to_entity_id == "sqlref.users"
 
 

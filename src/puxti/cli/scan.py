@@ -18,7 +18,7 @@ from puxti.core.graph import GraphStore, KnowledgeGraph
 from puxti.core.ingestion import CONNECTOR as INGESTION_CONNECTOR
 from puxti.core.ingestion import match_ingestion_sources
 from puxti.core.resolution import build_reference_index
-from puxti.core.scanner import SemanticScanner
+from puxti.core.scanner import SemanticScanner, replace_scanned_lineage
 from puxti.core.staleness import (
     Fingerprints,
     check_staleness,
@@ -29,7 +29,7 @@ from puxti.core.staleness import (
     scan_checkout,
 )
 from puxti.llm import COST_UNKNOWN_HINT
-from puxti.models import EntityType, ScanRun
+from puxti.models import Entity, EntityType, ScanRun
 from puxti.settings import settings
 from puxti.workspace import WorkspaceConfig
 
@@ -262,7 +262,9 @@ async def _run_scan(
             raise typer.Exit(EXIT_RESCAN_NEEDED)
         return
 
-    reference_index = await _reference_index(connectors)
+    entities = {c.name: await c.extract_entities() for c in connectors}
+    reference_index = _reference_index(entities)
+    read_connectors = {name for name, found in entities.items() if found}
 
     graph = KnowledgeGraph()
     try:
@@ -272,9 +274,8 @@ async def _run_scan(
         # that fails or comes back incomplete then leaves nothing to skip on.
         for connector in connectors:
             await graph.invalidate_scan_runs(connector.name, connector_project(connector))
-        await _clear_ingestion_links(connectors, graph)
         incomplete = await _scan_connectors(
-            scanner, connectors, graph, interactive, reference_index
+            scanner, connectors, graph, interactive, reference_index, read_connectors
         )
 
         await _link_ingestion(connectors, graph)
@@ -403,18 +404,15 @@ def _guard_shared_graph(ws: WorkspaceConfig, connectors: list[BaseConnector]) ->
     raise typer.Exit(1)
 
 
-async def _reference_index(connectors: list[BaseConnector]) -> dict[str, str] | None:
+def _reference_index(entities: dict[str, list[Entity]]) -> dict[str, str] | None:
     """Cross-connector reference resolution, built from every producer's entities
-    so `sqlref.` placeholder edges resolve at write time. BI specs always reference
-    dbt, so with `bi` scanned alone the index is still built: every dbt reference
-    then stays unresolved and scan says so. None when nothing can reference
-    another connector."""
-    if len(connectors) < 2 and not any(c.name == "bi" for c in connectors):
+    (by connector name) so `sqlref.` placeholder edges resolve at write time. BI
+    specs and SQL views reference other connectors, so the index is built even when
+    one is scanned alone: its references then stay unresolved and scan says so.
+    None when nothing can reference another connector."""
+    if len(entities) < 2 and not entities.keys() & {"bi", "sql_views"}:
         return None
-    all_entities = []
-    for connector in connectors:
-        all_entities.extend(await connector.extract_entities())
-    return build_reference_index(all_entities)
+    return build_reference_index([e for found in entities.values() for e in found])
 
 
 async def _scan_connectors(
@@ -423,6 +421,7 @@ async def _scan_connectors(
     graph: GraphStore,
     interactive: bool,
     reference_index: object,
+    read_connectors: set[str],
 ) -> set[str]:
     """Scan each connector in turn; return the names of those whose edge
     proposals were incomplete (truncated by the token limit, or a batch skipped
@@ -437,6 +436,7 @@ async def _scan_connectors(
             interactive=interactive,
             console=console,
             reference_index=reference_index,
+            read_connectors=read_connectors,
         )
         console.print(
             f"\n[green]✓[/green] {connector.name} scan complete: "
@@ -449,33 +449,21 @@ async def _scan_connectors(
     return incomplete
 
 
-async def _clear_ingestion_links(connectors: list[BaseConnector], graph: GraphStore) -> None:
-    """Drop the links this scan's entities had to dlt tables; the scan writes them
-    again. Upserting alone would keep a link that a dataset_name fix made wrong.
-    Limited to these entities, so another project in the graph keeps its links."""
-    if not any(c.name == INGESTION_CONNECTOR for c in connectors):
-        return
-    from_ids = [
-        e.id
-        for connector in connectors
-        if connector.name != INGESTION_CONNECTOR
-        for e in await connector.extract_entities()
-    ]
-    await graph.delete_ingestion_links(from_ids)
-
-
 async def _link_ingestion(connectors: list[BaseConnector], graph: GraphStore) -> None:
     """Link each dbt source to the dlt table it reads, and name the dlt tables no
     source reads. Does nothing without a dlt connector."""
     if not any(c.name == INGESTION_CONNECTOR for c in connectors):
         return
-    entities = []
-    for connector in connectors:
-        if connector.name in ("dbt", INGESTION_CONNECTOR):
-            entities.extend(await connector.extract_entities())
-    match = match_ingestion_sources(entities)
-    for edge in match.edges:
-        await graph.upsert_edge(edge)
+    scanned = {
+        c.name: (c, await c.extract_entities())
+        for c in connectors
+        if c.name in ("dbt", INGESTION_CONNECTOR)
+    }
+    match = match_ingestion_sources([e for _, entities in scanned.values() for e in entities])
+    # A dlt connector that found nothing says nothing about the links it had.
+    if "dbt" in scanned and scanned[INGESTION_CONNECTOR][1]:
+        dbt, dbt_entities = scanned["dbt"]
+        await replace_scanned_lineage(graph, dbt, INGESTION_CONNECTOR, dbt_entities, match.edges)
 
     linked = len({e.from_entity_id for e in match.edges})
     console.print(f"\n[green]✓[/green] Linked {linked} dbt source(s) to dlt tables.")

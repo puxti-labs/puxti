@@ -102,6 +102,14 @@ class BaseConnector(ABC):
         """
         return ""
 
+    def owns_entity(self, entity_id: str) -> bool:
+        """Whether an entity of this connector's type that is in the graph but not
+        in the files was deleted from this project, rather than belonging to
+        another one. A connector whose IDs name no project counts as one project
+        per graph, so it owns them all.
+        """
+        return True
+
     def get_model_sql_map(self) -> dict[str, str]:
         """Map of entity ID → raw source text for entities this connector can
         patch. Engines use it to give the LLM full context when generating

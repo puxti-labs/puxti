@@ -21,7 +21,7 @@ from puxti.connectors.base import BaseConnector
 from puxti.core.graph import GraphStore
 from puxti.core.resolution import resolve_edges
 from puxti.llm import LLMBackend, get_backend, strip_markdown_fences
-from puxti.models import Definition, EdgeType, Entity, Provenance, SemanticEdge
+from puxti.models import Definition, Edge, EdgeType, Entity, Provenance, SemanticEdge
 from puxti.settings import settings
 
 _logger = logging.getLogger(__name__)
@@ -106,6 +106,31 @@ Respond with valid JSON:
 
 Only propose edges where the semantic dependency is clear and meaningful.
 Only use entity IDs from the provided list — do not invent IDs."""
+
+
+async def replace_scanned_lineage(
+    graph: GraphStore,
+    connector: BaseConnector,
+    written_by: str,
+    entities: list[Entity],
+    edges: list[Edge],
+    read_connectors: set[str] | None = None,
+) -> int | None:
+    """Make `edges` the lineage `written_by` has from what `connector` owns: the
+    entities just scanned, and those an earlier scan found that are gone from the
+    files. `written_by` differs from the connector for the dbt source → dlt links.
+    `read_connectors` names the connectors this scan read entities from; links to
+    the others are kept while the reference behind them cannot be resolved.
+
+    Returns how many old edges were removed, or None when the connector found
+    nothing but the graph has entities of its own: a wrong path looks like an empty
+    project, so their lineage is kept."""
+    stored = await graph.get_connector_entity_ids(connector.name)
+    owned = [entity_id for entity_id in stored if connector.owns_entity(entity_id)]
+    if not entities:
+        return None if owned else 0
+    from_ids = list(dict.fromkeys([e.id for e in entities] + owned))
+    return await graph.replace_lineage(written_by, from_ids, edges, read_connectors)
 
 
 class SemanticScanner:
@@ -469,6 +494,7 @@ class SemanticScanner:
         interactive: bool,
         console: Console,
         reference_index: dict[str, str] | None = None,
+        read_connectors: set[str] | None = None,
     ) -> "ScanResult":
         """Run the full scan flow.
 
@@ -483,6 +509,8 @@ class SemanticScanner:
         reference_index (see puxti.core.resolution) resolves cross-connector
         `sqlref.` placeholder edges before they are written. Unresolved
         placeholders are kept and reported — dangling beats silently wrong.
+        read_connectors names the connectors with entities in this scan; see
+        replace_scanned_lineage.
         """
         # 1. Extract and upsert structural layer
         with console.status("[bold]Extracting entities and lineage...[/bold]"):
@@ -503,13 +531,24 @@ class SemanticScanner:
         with console.status("[bold]Upserting entities to Knowledge Graph...[/bold]"):
             for entity in entities:
                 await graph.upsert_entity(entity)
-            for edge in lineage:
-                await graph.upsert_edge(edge)
+            removed = await replace_scanned_lineage(
+                graph, connector, connector.name, entities, lineage, read_connectors
+            )
 
         console.print(
             f"[green]✓[/green] Structural layer: "
             f"{len(entities)} entities, {len(lineage)} lineage edges"
         )
+        if removed is None:
+            console.print(
+                f"[yellow]⚠[/yellow]  {connector.name} found no entities, but the Knowledge Graph "
+                "has some from an earlier scan. Their lineage was kept: check the connector's "
+                "paths in .puxti.yml, or run `puxti purge` if they are gone for good."
+            )
+        elif removed:
+            console.print(
+                f"[dim]Removed {removed} lineage edge(s) that are no longer in the files.[/dim]"
+            )
 
         # 2. Infer definitions — only entities the connector exposes source
         # text for (dbt models, Prisma models, SQL views). Columns and sources

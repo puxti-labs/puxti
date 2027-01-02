@@ -418,6 +418,14 @@ class DbtConnector(BaseConnector):
         """Return the dbt project name from the manifest metadata."""
         return self._load_manifest().get("metadata", {}).get("project_name", "")
 
+    def owns_entity(self, entity_id: str) -> bool:
+        """True for the project's own nodes (`model.<project>.<name>`). A node of an
+        installed package has the same ID in every project that installs it, so its
+        absence here does not mean it is gone. Manifests from old dbt versions do
+        not name the project; nothing is claimed then."""
+        project = self.get_project_name()
+        return bool(project) and entity_id.split(".")[1:2] == [project]
+
     def find_model_path(self, entity_id: str) -> str | None:
         """Repo-relative path of a model's SQL file, or None if unknown."""
         try:
