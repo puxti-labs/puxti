@@ -15,6 +15,8 @@ from puxti.connectors.base import BaseConnector
 from puxti.connectors.registry import build_configured_connectors
 from puxti.core.git_state import GitCheckout, git_env
 from puxti.core.graph import GraphStore, KnowledgeGraph
+from puxti.core.ingestion import CONNECTOR as INGESTION_CONNECTOR
+from puxti.core.ingestion import match_ingestion_sources
 from puxti.core.resolution import build_reference_index
 from puxti.core.scanner import SemanticScanner
 from puxti.core.staleness import (
@@ -69,10 +71,11 @@ def scan(
     """Populate the Knowledge Graph so puxti can propagate changes safely.
 
     Scans every producer connector configured in .puxti.yml (dbt, prisma,
-    sql_views, bi — plus --dbt-project-dir/DBT_PROJECT_DIR for dbt), extracts all
+    sql_views, bi, dlt — plus --dbt-project-dir/DBT_PROJECT_DIR for dbt), extracts all
     entities and lineage, infers starter definitions via LLM, and proposes
     semantic edges. Table references that cross connectors (e.g. a SQL view
-    reading a Prisma-managed table) are resolved into lineage edges.
+    reading a Prisma-managed table) are resolved into lineage edges, and each dbt
+    source is linked to the dlt table it reads.
 
     dbt MetricFlow metrics become metric entities (metric.<project>.<name>)
     whose definitions come from their YAML, no LLM; a definition someone wrote
@@ -86,8 +89,8 @@ def scan(
 
     --if-changed compares a content hash of every connector's inputs (dbt
     manifest and model SQL, schema.prisma, SQL view files, DAG files, BI spec
-    files) with the last completed scan, and skips when all of them match. Use it from a git
-    hook or CI.
+    files, dlt schema files) with the last completed scan, and skips when all of
+    them match. Use it from a git hook or CI.
 
     A shared Postgres graph (DATABASE_URL) is the team's reference, so scan
     refuses to write to it from any branch other than a connector's base_branch
@@ -269,9 +272,12 @@ async def _run_scan(
         # that fails or comes back incomplete then leaves nothing to skip on.
         for connector in connectors:
             await graph.invalidate_scan_runs(connector.name, connector_project(connector))
+        await _clear_ingestion_links(connectors, graph)
         incomplete = await _scan_connectors(
             scanner, connectors, graph, interactive, reference_index
         )
+
+        await _link_ingestion(connectors, graph)
 
         # Reconcile proposed metrics once, after every connector — a proposed
         # metric can bind to an entity produced by any of them.
@@ -443,6 +449,51 @@ async def _scan_connectors(
     return incomplete
 
 
+async def _clear_ingestion_links(connectors: list[BaseConnector], graph: GraphStore) -> None:
+    """Drop the links this scan's entities had to dlt tables; the scan writes them
+    again. Upserting alone would keep a link that a dataset_name fix made wrong.
+    Limited to these entities, so another project in the graph keeps its links."""
+    if not any(c.name == INGESTION_CONNECTOR for c in connectors):
+        return
+    from_ids = [
+        e.id
+        for connector in connectors
+        if connector.name != INGESTION_CONNECTOR
+        for e in await connector.extract_entities()
+    ]
+    await graph.delete_ingestion_links(from_ids)
+
+
+async def _link_ingestion(connectors: list[BaseConnector], graph: GraphStore) -> None:
+    """Link each dbt source to the dlt table it reads, and name the dlt tables no
+    source reads. Does nothing without a dlt connector."""
+    if not any(c.name == INGESTION_CONNECTOR for c in connectors):
+        return
+    entities = []
+    for connector in connectors:
+        if connector.name in ("dbt", INGESTION_CONNECTOR):
+            entities.extend(await connector.extract_entities())
+    match = match_ingestion_sources(entities)
+    for edge in match.edges:
+        await graph.upsert_edge(edge)
+
+    linked = len({e.from_entity_id for e in match.edges})
+    console.print(f"\n[green]✓[/green] Linked {linked} dbt source(s) to dlt tables.")
+    if match.no_dataset:
+        names = ", ".join(f"`{escape(s)}`" for s in match.no_dataset)
+        console.print(
+            f"[yellow]⚠[/yellow]  No dataset is set for dlt schema(s) {names}, so their tables "
+            "are not linked. Set connectors.dlt.dataset_name in .puxti.yml."
+        )
+    for ids, why in (
+        (match.unmatched, "read by no dbt source"),
+        (match.ambiguous, "matched by dbt sources in more than one database, so not linked"),
+    ):
+        if ids:
+            names = ", ".join(f"`{escape(i)}`" for i in ids)
+            console.print(f"[yellow]⚠[/yellow]  {len(ids)} dlt table(s) {why}: {names}.")
+
+
 def _build_name_index(entities: list) -> dict[str, str]:
     """Lowercase bare name → entity ID, dropping names claimed by more than one
     entity. Mirrors core.resolution.build_reference_index's ambiguous-drop rule
@@ -474,7 +525,13 @@ async def _reconcile_proposed(graph: GraphStore, interactive: bool) -> None:
     if not proposed:
         return
 
-    candidates = await graph.get_reconcile_candidates()
+    # A metric is never computed in the ingestion layer, and a dlt table shares its
+    # name with the dbt source reading it, which would make both ambiguous.
+    candidates = [
+        e
+        for e in await graph.get_reconcile_candidates()
+        if e.source_connector != INGESTION_CONNECTOR
+    ]
     metrics = [e for e in candidates if e.type == EntityType.METRIC]
     metric_names = {e.name.lower() for e in metrics}
     metric_index = _build_name_index(metrics)

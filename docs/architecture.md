@@ -55,7 +55,8 @@ needs.
 ## 2. System overview
 
 Puxti is a Python CLI with an MCP server. It reads from a dbt project and,
-optionally, Airflow DAGs, a Prisma schema, plain SQL view files and BI specs,
+optionally, Airflow DAGs, a Prisma schema, plain SQL view files, BI specs and
+exported dlt schemas,
 populates a knowledge graph, and generates GitHub PRs in response to declared changes.
 There is no backend, no hosted service, no account.
 
@@ -99,7 +100,8 @@ knowledge graph.
 The knowledge graph is the persistent state of Puxti. It stores:
 
 - **Entities** — dbt models, sources, columns and metrics, Airflow DAGs and
-  tasks, Prisma tables, SQL views, BI datasets, charts and dashboards
+  tasks, Prisma tables, SQL views, BI datasets, charts and dashboards, dlt tables
+  and columns
 - **Definitions** — semantic descriptions of each entity, versioned over time
 - **Structural lineage** — directed graph of code-level dependencies
 - **Semantic edges** — conceptual relationships between entities (derived_from,
@@ -205,8 +207,9 @@ for anything skipped, each with an `UnverifiedReason`.
 puxti scan --dbt-project-dir <path> [--interactive] [--dry-run]
       │
       ▼
-For each configured producer (dbt, prisma, sql_views):
-Read its sources (dbt manifest, schema.prisma, CREATE VIEW files)
+For each configured producer (dbt, prisma, sql_views, bi, dlt):
+Read its sources (dbt manifest, schema.prisma, CREATE VIEW files, BI specs,
+exported dlt schemas)
       │
       ▼
 Extract entities (models, columns, sources, tables, views)
@@ -423,6 +426,7 @@ The full interface, with optional hooks such as `get_model_sql_map`, is in
 | `prisma` | yes — parses schema.prisma (no Node toolchain) | yes — schema.prisma rename diffs (migration still required, PRs say so) |
 | `sql_views` | yes — parses CREATE VIEW .sql files via sqlglot | yes — produces SQL rename diffs |
 | `bi` | yes — parses BI spec YAML (datasets, charts, dashboards) via `puxti-bi-core` | no — affected specs are listed for review by hand |
+| `dlt` | yes — parses exported schema YAML/JSON (no dlt install) | no — dlt generates its schemas; models reading a changed table are listed for review by hand |
 | `github` | yes — repo metadata | yes — opens PRs |
 
 Connectors that read a live BI tool or another orchestrator (Superset,
@@ -460,6 +464,11 @@ connectors:
     views_dir: db/views
     dialect: postgres                   # any sqlglot dialect
     default_schema: public              # schema for unqualified names
+
+  dlt:
+    project_dir: ./ingestion
+    schemas_dir: schemas/export         # default: schemas
+    dataset_name: raw_shop              # links dlt tables to dbt sources
 ```
 
 Workspace discovery walks up from the current directory, git-style, until
@@ -480,6 +489,17 @@ view names — schema-qualified and bare) and rewrites the placeholders it can
 match. Ambiguous names (two owners) are never resolved, and unmatched
 placeholders are kept and reported — a visible dangling edge beats a silently
 wrong one.
+
+dlt tables are matched separately, in `core/ingestion.py`: after every connector
+is scanned, each dbt source gets an edge to the dlt table with the same dataset
+and table name. Names are compared as they appear in the schema file, ignoring
+case, since dlt has already normalized them. Sources in two databases that match
+one table are not linked. Each scan first drops the links its entities had, so a
+corrected `dataset_name` leaves no stale one. A `sqlref.<dataset>.<table>`
+placeholder nothing else claims resolves to that dbt source, or to the dlt table
+when there is not exactly one. `capture` on a dlt table or column follows these edges
+and skips the connectors' own propagation, which finds models by name and would
+pick up an unrelated model named like the dlt table.
 
 ### 6.5 BI specs and `puxti-bi-core`
 

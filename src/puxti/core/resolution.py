@@ -14,12 +14,16 @@ Resolution is by database-level name:
 - Columns of any of those match on `<table key>#<column>`, e.g. `orders#amount`
   (BI specs reference the dbt columns a dataset or chart reads)
 - dbt metrics match on `metric:<name>`
+- dlt tables match on `<dataset>.<table>` when nothing above claims that name, and
+  give way to the dbt source that reads the table
 
 Ambiguous names (two entities claiming the same key) are dropped from the
 index — an unresolved edge that a human can inspect beats a silently wrong
 one.
 """
 
+from puxti.core.ingestion import CONNECTOR as INGESTION_CONNECTOR
+from puxti.core.ingestion import match_ingestion_sources
 from puxti.models import Edge, Entity, EntityType
 
 SQLREF_PREFIX = "sqlref."
@@ -79,7 +83,34 @@ def build_reference_index(entities: list[Entity]) -> dict[str, str]:
             if index.get(key) is not _AMBIGUOUS:
                 claim(f"{key}#{column}", entity.id)
 
+    for key, entity_id in _ingestion_keys(entities).items():
+        index.setdefault(key, entity_id)
+
     return {k: v for k, v in index.items() if v is not _AMBIGUOUS}
+
+
+def _ingestion_keys(entities: list[Entity]) -> dict[str, object]:
+    """`<dataset>.<table>` for each dlt table → the dbt source reading it when there
+    is exactly one, so lineage passes through dbt; otherwise the dlt table."""
+    match = match_ingestion_sources(entities)
+    sources: dict[str, set[str]] = {}
+    for edge in match.edges:
+        sources.setdefault(edge.to_entity_id, set()).add(edge.from_entity_id)
+    keys: dict[str, object] = {}
+    for entity in entities:
+        if entity.source_connector != INGESTION_CONNECTOR or entity.type != EntityType.TABLE:
+            continue
+        dataset = entity.metadata.get("dataset_name")
+        if not dataset:
+            continue
+        readers = sources.get(entity.id, set())
+        target: object = next(iter(readers)) if len(readers) == 1 else entity.id
+        if entity.id in match.ambiguous:
+            target = _AMBIGUOUS
+        key = f"{dataset}.{entity.name}".lower()
+        if keys.setdefault(key, target) != target:
+            keys[key] = _AMBIGUOUS
+    return keys
 
 
 def resolve_edges(edges: list[Edge], index: dict[str, str]) -> tuple[list[Edge], list[str]]:

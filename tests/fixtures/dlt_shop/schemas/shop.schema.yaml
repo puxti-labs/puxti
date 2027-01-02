@@ -1,0 +1,40 @@
+version: 3
+version_hash: Zm9v
+engine_version: 11
+name: shop
+tables:
+  _dlt_version:
+    columns:
+      version: {data_type: bigint, nullable: false}
+    write_disposition: skip
+  _dlt_loads:
+    columns:
+      load_id: {data_type: text, nullable: false}
+    write_disposition: skip
+  _dlt_pipeline_state:
+    columns:
+      pipeline_name: {data_type: text, nullable: false}
+    write_disposition: append
+  orders:
+    columns:
+      id: {data_type: bigint, nullable: false, primary_key: true}
+      updated_at: {data_type: timestamp, nullable: true, merge_key: true}
+      amount: {data_type: bigint, nullable: true}
+      amount__v_text: {data_type: text, nullable: true, variant: true}
+      _dlt_id: {data_type: text, nullable: false, unique: true, row_key: true}
+      _dlt_load_id: {data_type: text, nullable: false}
+    write_disposition: merge
+    resource: orders_resource
+  orders__items:
+    columns:
+      sku: {data_type: text, nullable: true}
+      _dlt_id: {data_type: text, nullable: false, unique: true, row_key: true}
+      _dlt_parent_id: {data_type: text, nullable: false, parent_key: true}
+      _dlt_list_idx: {data_type: bigint, nullable: false}
+    parent: orders
+settings:
+  detections: [iso_timestamp]
+normalizers:
+  names: snake_case
+  json:
+    module: dlt.common.normalizers.json.relational

@@ -196,6 +196,7 @@ def _parse_entity_id(entity_id: str) -> tuple[EntityType, str, str]:
       source.<project>.<table>         → TABLE, dbt,       project
       model.<project>.<name>           → MODEL, dbt,       project
       table.prisma.<model>[.<field>]   → TABLE, prisma,    prisma
+      table.dlt.<schema>.<table>[.<column>] → TABLE, dlt, dlt
       view.<schema>.<name>[.<column>]  → VIEW,  sql_views, schema
       metric.<project>.<name>          → METRIC, proposed, project
       dataset.bi.<name>                → DATASET,   bi, bi
@@ -215,6 +216,8 @@ def _parse_entity_id(entity_id: str) -> tuple[EntityType, str, str]:
         return EntityType.MODEL, "dbt", parts[1]
     if parts[0] == "table" and len(parts) >= 3 and parts[1] == "prisma":
         return EntityType.TABLE, "prisma", "prisma"
+    if parts[0] == "table" and len(parts) >= 4 and parts[1] == "dlt":
+        return EntityType.TABLE, "dlt", "dlt"
     if parts[0] == "view" and len(parts) >= 3:
         return EntityType.VIEW, "sql_views", parts[1]
     if _BI_ENTITY_ID.fullmatch(entity_id):
@@ -225,6 +228,7 @@ def _parse_entity_id(entity_id: str) -> tuple[EntityType, str, str]:
         "    task.airflow.<dag>.<task>\n"
         "    source.<project>.<table>  or  model.<project>.<name>\n"
         "    table.prisma.<model>[.<field>]\n"
+        "    table.dlt.<schema>.<table>[.<column>]\n"
         "    view.<schema>.<name>[.<column>]\n"
         "    dataset.bi.<name>  or  chart.bi.<name>  or  dashboard.bi.<name>"
     )

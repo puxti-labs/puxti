@@ -41,7 +41,9 @@ Fingerprints = list[tuple[BaseConnector, SourceFingerprint | None]]
 # `/repo/views` hash the same and two different folders still differ; an
 # absolute path outside the checkout is machine-specific and left out.
 _ROOT_CONFIG_KEYS = frozenset({"project_dir", "dags_dir"})
-_PATH_CONFIG_KEYS = frozenset({"schema_path", "views_dir", "specs_dir", "manifest_path"})
+_PATH_CONFIG_KEYS = frozenset(
+    {"schema_path", "views_dir", "specs_dir", "manifest_path", "schemas_dir"}
+)
 
 
 def _portable(config: dict) -> dict:

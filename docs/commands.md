@@ -54,7 +54,7 @@ A Postgres graph (`DATABASE_URL`) is the team's reference, refreshed by CI from 
 
 ### Rescan only when the project changed
 
-`--if-changed` hashes what each configured connector reads: the dbt `manifest.json` and every model's SQL file, `schema.prisma`, the `*.sql` files under `views_dir`, the DAG files, and the BI spec files under `specs_dir`. Each hash also covers the connector's settings from `.puxti.yml` (a SQL `dialect` or `default_schema`, for example) and the puxti version, so a settings change or an upgrade triggers one rescan. It also covers which connectors are configured together, since references between them (a SQL view reading a Prisma table) resolve only when they are scanned in the same run. It compares each hash with the one stored by the last completed scan of that connector and skips when all of them match. LLM provider and model settings are not part of the hash.
+`--if-changed` hashes what each configured connector reads: the dbt `manifest.json` and every model's SQL file, `schema.prisma`, the `*.sql` files under `views_dir`, the DAG files, the BI spec files under `specs_dir`, and the dlt schema files in `schemas_dir`. Each hash also covers the connector's settings from `.puxti.yml` (a SQL `dialect` or `default_schema`, for example) and the puxti version, so a settings change or an upgrade triggers one rescan. It also covers which connectors are configured together, since references between them (a SQL view reading a Prisma table) resolve only when they are scanned in the same run. It compares each hash with the one stored by the last completed scan of that connector and skips when all of them match. LLM provider and model settings are not part of the hash.
 
 ```bash
 puxti scan --if-changed

@@ -1,0 +1,26 @@
+{
+  "metadata": {"project_name": "shop", "adapter_type": "duckdb"},
+  "nodes": {
+    "model.shop.stg_orders": {
+      "resource_type": "model", "name": "stg_orders", "schema": "analytics",
+      "original_file_path": "models/stg_orders.sql", "columns": {},
+      "depends_on": {"nodes": ["source.shop.raw.shop_orders"]}
+    },
+    "model.shop.orders": {
+      "resource_type": "model", "name": "orders", "schema": "analytics",
+      "original_file_path": "models/orders.sql", "columns": {"amount": {"name": "amount"}},
+      "depends_on": {"nodes": []}
+    },
+    "model.shop.order_report": {
+      "resource_type": "model", "name": "order_report", "schema": "analytics",
+      "original_file_path": "models/order_report.sql", "columns": {},
+      "depends_on": {"nodes": ["model.shop.orders"]}
+    }
+  },
+  "sources": {
+    "source.shop.raw.shop_orders": {
+      "name": "shop_orders", "source_name": "raw", "identifier": "ORDERS",
+      "schema": "RAW_SHOP", "database": "dev"
+    }
+  }
+}

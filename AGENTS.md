@@ -20,7 +20,8 @@ reviewable GitHub PRs. Commands are registered in `src/puxti/cli/__init__.py`
   connectors; `capture.py` and `redefine.py` propagate changes; `corrector.py`
   fixes inferred definitions; `graph.py` is the high-level graph interface;
   `resolution.py` resolves cross-connector table, column and metric references
-  at scan time; `staleness.py` compares the graph's scan runs with the
+  at scan time; `ingestion.py` links dbt sources to the dlt tables they read and
+  finds what reads one; `staleness.py` compares the graph's scan runs with the
   connectors' files now, for `scan --if-changed`, `health` and the MCP tools,
   and `git_state.py` reads the commit a scan read and whether origin's base
   branch moved past it (argument lists and a timeout; any failure is unknown). `bi_validate.py` checks BI specs against the dbt project's
@@ -31,7 +32,7 @@ reviewable GitHub PRs. Commands are registered in `src/puxti/cli/__init__.py`
   generates SQL diffs; `github.py` opens PRs; `airflow.py` parses DAGs;
   `prisma.py` parses schema.prisma; `sql_views.py` parses CREATE VIEW files
   (sqlglot); `bi_specs.py` reads BI specs through `puxti-bi-core` and never
-  writes them. Each connector implements the interface in `base.py`;
+  writes them; `dlt.py` reads exported dlt schemas, never writes them. Each connector implements the interface in `base.py`;
   `registry.py` builds whatever `.puxti.yml` configures — the CLI never
   constructs a producer class directly (except capture's dbt, whose
   project_dir is flag/env-driven).
@@ -273,7 +274,7 @@ does not imply permission to commit it. Show diffs and wait for confirmation.
 - Hosted or multi-tenant functionality — that's not part of the OSS package
 - Web UI or frontend code — Puxti is a CLI tool
 - Real-time/streaming connectors — batch/file-based producers only
-  (dbt, Airflow, Prisma schemas, SQL view files)
+  (dbt, Airflow, Prisma schemas, SQL view files, BI specs, exported dlt schemas)
 - Auth, license validation, or backend services — removed in v0.6.0
 
 ## Further reading

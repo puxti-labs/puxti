@@ -20,6 +20,7 @@ from typing import Any, Protocol
 
 import aiosqlite
 
+from puxti.core.ingestion import INGESTION_ID_PREFIX, is_ingestion_id
 from puxti.models import (
     LEGACY_EDGE_PROVENANCE_MAP,
     LEGACY_PROVENANCE_MAP,
@@ -346,6 +347,7 @@ class GraphStore(Protocol):
 
     # Structural lineage edges
     async def upsert_edge(self, edge: Edge) -> None: ...
+    async def delete_ingestion_links(self, from_ids: list[str]) -> None: ...
     async def get_structural_dependents(self, entity_id: str) -> list[Entity]: ...
     async def get_structural_ancestors(self, entity_id: str) -> list[tuple[Entity, int]]: ...
     async def get_structural_dependents_with_depth(
@@ -396,7 +398,10 @@ async def _name_fallback(graph: Any, entity_id: str) -> list[Entity]:
     """Dependents of the model an ID names. Column IDs put the model name
     second-to-last ("model.jaffle_shop.orders.amount" → "orders"); model IDs put
     it last ("model.jaffle_shop.orders" → "orders"). The column reading is tried
-    first, then the model one."""
+    first, then the model one. A dlt table names no model: a dbt model of the same
+    name is unrelated, so it gets no fallback."""
+    if is_ingestion_id(entity_id):
+        return []
     parts = entity_id.split(".")
     candidates = ([parts[-2]] if len(parts) >= 2 else []) + [parts[-1]]
     for model_name in candidates:
@@ -792,6 +797,17 @@ class SqliteKnowledgeGraph:
             """,
             (edge.from_entity_id, edge.to_entity_id, edge.connector, edge.type.value),
         )
+        await self._db.commit()
+
+    async def delete_ingestion_links(self, from_ids: list[str]) -> None:
+        """Delete the lineage edges from any of from_ids to a dlt table."""
+        for i in range(0, len(from_ids), _IN_BATCH):
+            chunk = from_ids[i : i + _IN_BATCH]
+            placeholders = ",".join("?" * len(chunk))
+            await self._db.execute(
+                f"DELETE FROM lineage_edges WHERE from_id IN ({placeholders}) AND to_id LIKE ?",
+                (*chunk, f"{INGESTION_ID_PREFIX}%"),
+            )
         await self._db.commit()
 
     async def get_structural_dependents(self, entity_id: str) -> list[Entity]:

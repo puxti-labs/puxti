@@ -117,6 +117,14 @@ connectors:
   bi:
     project_dir: ./dbt
     specs_dir: bi
+
+  # dlt pipelines — the schemas they export become the layer above dbt sources.
+  # schemas_dir is relative to project_dir and defaults to schemas/.
+  dlt:
+    project_dir: ./ingestion
+    schemas_dir: schemas/export
+    dataset_name: raw_shop          # needed to link dlt tables to dbt sources
+    # include_system_tables: true   # also read _dlt_loads, _dlt_id, ...
 ```
 
 Every connector accepts `project_dir`, `repo`, `base_branch` (default `main`) and `repo_subdir`. `base_branch` is the branch generated PRs target, and the branch `puxti scan` must run from to write to a shared Postgres graph. Set `repo_subdir` when the project lives in a subdirectory of its repo, so the file paths in generated PRs are relative to the repo root. For `capture`, the `--repo-subdir` flag overrides it on the dbt connector.
@@ -125,7 +133,7 @@ With this in place:
 - `--repo` is no longer required for `capture`, `redefine`, or `health`
 - `--dbt-project-dir` resolves from `connectors.dbt.project_dir` automatically
 - `puxti health` checks GitHub write access for each connector repo
-- `puxti scan` scans every configured producer (dbt, prisma, sql_views, bi) and
+- `puxti scan` scans every configured producer (dbt, prisma, sql_views, bi, dlt) and
   links references across them — a view reading a Prisma-managed table, or a BI
   chart reading a dbt column, gets a real lineage edge
 - `puxti capture` propagates column renames through every configured connector
@@ -133,6 +141,22 @@ With this in place:
 
 Prisma rename diffs patch `schema.prisma` only — applying them still requires
 `prisma migrate dev` and `prisma generate`, and every generated PR says so.
+
+### dlt
+
+Set `export_schema_path` on the pipeline, run it, and commit the exported files. Puxti reads the `*.schema.yaml` and `*.schema.json` files directly inside `schemas_dir`, and nothing else: no subfolders, `.dlt/secrets.toml`, `config.toml` or pipeline state. With dlt's usual layout point `schemas_dir` at `schemas/export`, since `schemas/import` holds partial schemas.
+
+`dataset_name` is the dataset (the warehouse schema) the pipeline loads into. dlt schema files do not record it, so without it no dlt table is linked to dbt and `puxti scan` says so. One name applies to every schema in the folder. When schemas load into different datasets, map each one:
+
+```yaml
+    dataset_name:
+      shop: raw_shop
+      crm: raw_crm
+```
+
+A schema missing from the mapping is not linked. A dbt source is linked to a dlt table when its `schema` equals `dataset_name` and its `identifier` (or name) equals the table name, ignoring case. `puxti scan` lists the dlt tables no source reads. A SQL view that reads `<dataset>.<table>` is linked to that dbt source, or to the dlt table itself when there is not exactly one.
+
+Tables are `table.dlt.<schema>.<table>` and columns `table.dlt.<schema>.<table>.<column>`. A dot inside a dlt name is written `%2E`.
 
 Run `puxti config` from anywhere inside the workspace to verify it was found:
 

@@ -296,6 +296,7 @@ class DbtConnector(BaseConnector):
                 project=project_name,
                 metadata={
                     "source_name": source.get("source_name", ""),
+                    "identifier": source.get("identifier") or source["name"],
                     "schema": source.get("schema", ""),
                     "database": source.get("database", ""),
                     "description": source.get("description", ""),

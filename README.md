@@ -20,7 +20,7 @@ Python 3.12 or 3.13 required. No signup, no license key.
 
 Puxti sits in the critical path of making data changes. Every change goes through two layers:
 
-- **Structural layer** — entities and lineage extracted from your dbt manifest and, optionally, Airflow DAGs, a Prisma schema and SQL view files
+- **Structural layer** — entities and lineage extracted from your dbt manifest and, optionally, Airflow DAGs, a Prisma schema, SQL view files and exported dlt schemas
 - **Semantic layer** — business definitions and conceptual dependencies between entities, captured when changes are made
 
 Together, these layers let Puxti reason about what a change *means* across the stack, not just what it touches mechanically.
@@ -70,7 +70,7 @@ Keep BI datasets, charts and dashboards as short YAML specs next to your dbt pro
 
 | Command | What it does |
 |---|---|
-| `puxti scan` | Build the Knowledge Graph from dbt, Prisma and SQL views, including MetricFlow metrics |
+| `puxti scan` | Build the Knowledge Graph from dbt, Prisma, SQL views and dlt schemas, including MetricFlow metrics |
 | `puxti impact` | Show what depends on an entity, or with `--state`, the BI specs a dbt change breaks, no LLM call |
 | `puxti validate` | Check BI specs against each other and the dbt project, offline, for CI |
 | `puxti capture` | Propagate a column rename and open a PR |
