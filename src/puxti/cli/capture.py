@@ -21,8 +21,10 @@ from puxti.connectors.github import GitHubConnector
 from puxti.connectors.registry import build_configured_connectors
 from puxti.core.capture import SemanticCapture, _build_user_message
 from puxti.core.graph import KnowledgeGraph
+from puxti.core.ingestion import CONNECTOR as INGESTION_CONNECTOR
+from puxti.core.ingestion import ingestion_readers, ingestion_table_id, is_ingestion_id
 from puxti.llm import COST_UNKNOWN_HINT
-from puxti.models import ChangeEvent, ChangeType, UnverifiedReason
+from puxti.models import ChangeEvent, ChangeType, PropagationResult, UnverifiedReason
 from puxti.propagation.engine import PropagationEngine
 from puxti.settings import settings
 
@@ -82,6 +84,9 @@ def capture(
     Use --dry-run to see the cost estimate and the exact diffs before anything is
     written. It makes the same LLM call as a real run. --repo is not required when
     --dry-run is set.
+
+    A change to a dlt table or column lists what reads it for review by hand. It
+    opens no PR, so it needs no repo, GitHub token or dbt project.
     """
     ws = _load_workspace()
     resolved_repo = repo or (ws.dbt.repo if ws.dbt else None)
@@ -89,7 +94,7 @@ def capture(
     resolved_repo_subdir = repo_subdir or (ws.dbt.repo_subdir if ws.dbt else None)
     resolved_base_branch = base_branch or (ws.dbt.base_branch if ws.dbt else "main")
 
-    if not dry_run and not resolved_repo:
+    if not dry_run and not resolved_repo and not is_ingestion_id(entity):
         err_console.print(
             "[red]Error:[/red] --repo is required unless using --dry-run.\n"
             "  Set it via flag or add [bold]connectors.dbt.repo[/bold] to .puxti.yml."
@@ -122,19 +127,24 @@ async def _run_capture(
     repo_subdir: str | None = None,
     dry_run: bool = False,
 ) -> None:
+    # A change to a dlt table or column. Connectors find the changed model by its
+    # name, which would match an unrelated dbt model, so none of them runs, and
+    # nothing below that serves a dbt diff or a PR is needed.
+    from_ingestion = is_ingestion_id(entity)
+
     project_dir = dbt_project_dir or settings.dbt_project_dir
-    if not project_dir:
+    if not project_dir and not from_ingestion:
         err_console.print(
             "[red]Error:[/red] dbt project directory not configured. "
             "Pass --dbt-project-dir or set DBT_PROJECT_DIR."
         )
         raise typer.Exit(1)
 
-    if not dry_run and not settings.github_token:
+    if not dry_run and not from_ingestion and not settings.github_token:
         err_console.print("[red]Error:[/red] GitHub token not configured. Set GITHUB_TOKEN.")
         raise typer.Exit(1)
 
-    if not dry_run:
+    if not dry_run and not from_ingestion:
         gh_check = GitHubConnector(config={"repo": repo, "token": settings.github_token})
         if not await gh_check.health_check():
             err_console.print(
@@ -152,7 +162,10 @@ async def _run_capture(
     # Refuse a rename onto an existing column before the LLM call, so it costs
     # nothing and saves no enrichment for a rename that will not happen.
     try:
-        DbtConnector(config={"project_dir": project_dir}).check_column_rename(entity, before, after)
+        if not from_ingestion:
+            DbtConnector(config={"project_dir": project_dir}).check_column_rename(
+                entity, before, after
+            )
     except ColumnRenameCollisionError as exc:
         _refuse_rename(exc)
 
@@ -164,7 +177,22 @@ async def _run_capture(
         # get_structural_dependents will fall back to name-based resolution,
         # so the LLM still gets correct lineage context in most cases.
         entity_in_graph = await graph.get_entity_by_id(entity)
-        if not entity_in_graph:
+        if not entity_in_graph and from_ingestion:
+            # No name fallback for dlt: without the table there is nothing to follow,
+            # and "nothing reads it" would hide a mistyped ID.
+            table_id = ingestion_table_id(entity)
+            if not await graph.get_entity_by_id(table_id):
+                err_console.print(
+                    f"[red]Error:[/red] dlt table [bold]{escape(table_id)}[/bold] is not in the "
+                    "Knowledge Graph. Check the ID with [bold]puxti describe[/bold], or run "
+                    "[bold]puxti scan[/bold] if the table is new."
+                )
+                raise typer.Exit(1)
+            console.print(
+                f"[yellow]Note:[/yellow] Column [bold]{escape(entity)}[/bold] is not in the "
+                f"Knowledge Graph. Listing what reads its table, {escape(table_id)}."
+            )
+        elif not entity_in_graph:
             # Try the parent model entity (strip column suffix) as a hint
             parent_id = entity.rsplit(".", 1)[0] if "." in entity else None
             parent_hint = ""
@@ -254,24 +282,47 @@ async def _run_capture(
             else:
                 console.print("[yellow]Skipping Knowledge Graph update.[/yellow]")
 
-        # Step 2 — propagation. dbt is built here (its project_dir resolution
+        # Step 2 — propagation. A dlt change only lists what reads the table, for
+        # review by hand. Otherwise dbt is built here (its project_dir resolution
         # is flag/env-driven); every other configured producer comes from the
         # registry.
         with console.status("[bold]Generating diffs...[/bold]"):
             ws_for_propagation = _load_workspace()
-            dbt = DbtConnector(config={"project_dir": project_dir})
-            connectors = [dbt] + [
-                c for c in build_configured_connectors(ws_for_propagation) if c.name != "dbt"
-            ]
-            try:
-                results = await PropagationEngine(connectors=connectors).propagate(semantic_event)
-            except ColumnRenameCollisionError as exc:
-                # Only the source model refuses: dependents come back unverified.
-                _refuse_rename(exc)
+            if from_ingestion:
+                readers = await ingestion_readers(graph, entity)
+                results = [
+                    PropagationResult(
+                        change_event_id=semantic_event.change_event_id,
+                        connector=INGESTION_CONNECTOR,
+                        target_entity_id=entity,
+                        diffs=[],
+                        unverified_entities=readers,
+                    )
+                ]
+            else:
+                dbt = DbtConnector(config={"project_dir": project_dir})
+                connectors = [dbt] + [
+                    c for c in build_configured_connectors(ws_for_propagation) if c.name != "dbt"
+                ]
+                try:
+                    results = await PropagationEngine(connectors=connectors).propagate(
+                        semantic_event
+                    )
+                except ColumnRenameCollisionError as exc:
+                    # Only the source model refuses: dependents come back unverified.
+                    _refuse_rename(exc)
+
+        if from_ingestion and not readers:
+            console.print(
+                "[yellow]No diffs generated.[/yellow] Nothing in the Knowledge Graph reads "
+                "this dlt table, directly or through a dbt source. If something does, check "
+                "connectors.dlt.dataset_name and re-run [bold]puxti scan[/bold]."
+            )
+            return
 
         # The cross-project hint applies whenever nothing produced a diff, even
         # when another connector (e.g. bi) still listed entities for review.
-        if not any(r.diffs for r in results):
+        if not from_ingestion and not any(r.diffs for r in results):
             affected = semantic_event.affected_entity_ids or []
             # Detect cross-project case: affected dbt entities belong to a
             # different dbt project than the one currently configured. Only
@@ -341,7 +392,7 @@ async def _run_capture(
                 "affected but could not be safely propagated.[/yellow]"
             )
             reasons = {item.reason for item in all_unverified}
-            if reasons - {UnverifiedReason.BI_SPEC_MANUAL}:
+            if reasons - {UnverifiedReason.BI_SPEC_MANUAL, UnverifiedReason.INGESTION_CHANGE}:
                 console.print(
                     "  Puxti could not confirm the "
                     f"`{escape(column_name)}` column in these entities traces back to the "
@@ -353,6 +404,11 @@ async def _run_capture(
                 console.print(
                     "  BI specs read the changed entity; Puxti does not edit specs yet, "
                     "so update them by hand."
+                )
+            if UnverifiedReason.INGESTION_CHANGE in reasons:
+                console.print(
+                    "  These read the dlt table, directly or through a dbt source. Puxti has not "
+                    f"checked whether they use `{escape(column_name)}`, and does not edit them yet."
                 )
             console.print("  Review manually:")
             for item in all_unverified:

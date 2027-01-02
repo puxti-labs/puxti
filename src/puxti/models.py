@@ -227,6 +227,7 @@ class UnverifiedReason(str, Enum):
     REWRITE_DOES_NOT_PARSE = "rewrite_does_not_parse"
     NEW_NAME_EXISTS = "new_name_exists"
     BI_SPEC_MANUAL = "bi_spec_manual"
+    INGESTION_CHANGE = "ingestion_change"
     UNSPECIFIED = "unspecified"
 
     @property
@@ -245,6 +246,7 @@ class UnverifiedReason(str, Enum):
             self.REWRITE_DOES_NOT_PARSE: "rewritten SQL no longer parses",
             self.NEW_NAME_EXISTS: "model already has a column with the new name",
             self.BI_SPEC_MANUAL: "BI specs are not updated automatically yet; edit the spec",
+            self.INGESTION_CHANGE: "reads a table dlt loads; not updated automatically yet",
             self.UNSPECIFIED: "no reason was provided by the connector",
         }[self]
 

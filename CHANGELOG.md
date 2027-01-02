@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **dlt connector: the ingestion layer above dbt sources.** `connectors.dlt` in `.puxti.yml` reads the schemas a dlt pipeline exports (YAML or JSON). Tables and columns become entities, nested tables depend on their parent, and `puxti scan` links each dbt source to the dlt table it reads by dataset and table name, listing the tables no source reads. `puxti impact` works from a dlt table or column, and `puxti capture` on one lists what reads it for review by hand, without a repo or GitHub token. Set `dataset_name`, since dlt schema files do not record it; it takes one name, or a mapping of schema name to dataset. See [Configuration](docs/configuration.md#dlt). ([#123](https://github.com/puxti-labs/puxti/issues/123))
+
 ## [0.24.0] — 2026-12-29
 
 ### Changed

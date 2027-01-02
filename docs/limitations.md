@@ -4,9 +4,11 @@
 
 `puxti scan` is safe to re-run at any time — it upserts entities and definitions, so new models and columns will be added and existing ones updated. Nothing re-scans for you, but the MCP tools (`stale`) and `puxti health` say when the graph no longer matches your files, and `puxti scan --if-changed` re-scans only then. Run it again whenever you add models, rename columns in your dbt layer, or change descriptions in yml files.
 
+A re-scan does not remove lineage edges the files no longer contain, except links to dlt tables. A dbt model that drops a `ref()`, or a SQL view edited to read another table, keeps its old edge, so `puxti impact` and `puxti capture` can list something that no longer reads the entity. `puxti purge` followed by a scan clears them, but purge also deletes the project's definitions. Tracked in [#131](https://github.com/puxti-labs/puxti/issues/131).
+
 ## Staleness with several repositories in one graph
 
-Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, and BI specs always record `bi`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
+Staleness compares each connector with the last scan of its project. Only dbt names a project per repository. Prisma, SQL views and Airflow record no project, BI specs always record `bi`, and dlt always records `dlt`, so two repositories that configure the same one of these connectors and share a graph (the default `~/.puxti/graph.db`, or one Postgres database) count as one project: scanning one makes the other read as stale, and `scan --if-changed` rescans it. Their entities already share one namespace in the graph, so this is how the graph sees them too. Give each repository its own graph (a separate `DATABASE_URL`) to keep them apart.
 
 A scan recorded by an earlier puxti version kept no separate settings hash or version, so a difference there reads as stale with the combined reason `changed since the last scan (files, connector settings or puxti version)` until the next scan.
 
@@ -82,3 +84,11 @@ A metric created with `puxti define` is a definition with no backing model. It h
 ## BI specs are reported, not edited
 
 A change that reaches a BI dataset, chart or dashboard lists it in `puxti capture` output for review by hand; Puxti does not rewrite specs yet. Column-level impact on BI specs needs the column declared in the dbt model's YAML, since dbt's manifest only knows those columns.
+
+## dlt changes are reported, not propagated
+
+`puxti capture` on a dlt table or column lists what reads it, directly or through a dbt source, for review by hand. A change to a table also lists what reads its nested tables; a change to a column does not. It opens no PR, so it needs no repo, GitHub token or dbt project. It generates no diffs and does not check whether each model uses the changed column. Lineage is per table, so `puxti impact` on a dlt column shows everything downstream of its table, nested tables included.
+
+Puxti does not detect dlt schema changes between scans. dlt never removes a column from a schema: a renamed field shows up as a new column beside the old one, and a dropped field stays. Declare a rename with `puxti capture`.
+
+`puxti redefine` starts from dbt entities and does not follow a dlt table to its models.

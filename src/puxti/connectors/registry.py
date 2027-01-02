@@ -12,6 +12,7 @@ from puxti.connectors.airflow import AirflowConnector
 from puxti.connectors.base import BaseConnector
 from puxti.connectors.bi_specs import BiSpecsConnector
 from puxti.connectors.dbt import DbtConnector
+from puxti.connectors.dlt import DltConnector
 from puxti.connectors.prisma import PrismaConnector
 from puxti.connectors.sql_views import SqlViewsConnector
 from puxti.workspace import ConnectorConfig, WorkspaceConfig
@@ -50,6 +51,15 @@ def build_connector(name: str, cfg: ConnectorConfig) -> BaseConnector | None:
             config={
                 "project_dir": cfg.project_dir,
                 "specs_dir": cfg.extras.get("specs_dir", "bi"),
+            }
+        )
+    if name == "dlt":
+        return DltConnector(
+            config={
+                "project_dir": cfg.project_dir,
+                "schemas_dir": cfg.extras.get("schemas_dir", "schemas"),
+                "dataset_name": cfg.extras.get("dataset_name"),
+                "include_system_tables": cfg.extras.get("include_system_tables", False),
             }
         )
     raise ValueError(f"Unknown connector: {name!r}")

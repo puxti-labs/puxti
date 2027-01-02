@@ -33,6 +33,7 @@ from puxti.core.graph import (
     scan_run_select,
     scan_run_values,
 )
+from puxti.core.ingestion import INGESTION_ID_PREFIX
 from puxti.models import (
     LEGACY_EDGE_PROVENANCE_MAP,
     LEGACY_PROVENANCE_MAP,
@@ -452,6 +453,15 @@ class PostgresKnowledgeGraph:
             edge.to_entity_id,
             edge.connector,
             edge.type.value,
+        )
+
+    @_serialized
+    async def delete_ingestion_links(self, from_ids: list[str]) -> None:
+        """Delete the lineage edges from any of from_ids to a dlt table."""
+        await self._conn.execute(
+            "DELETE FROM lineage_edges WHERE from_id = ANY($1::text[]) AND to_id LIKE $2",
+            from_ids,
+            f"{INGESTION_ID_PREFIX}%",
         )
 
     @_serialized

@@ -1415,3 +1415,35 @@ async def test_postgres_concurrent_connects_after_upgrade(kg: PostgresKnowledgeG
         for g in graphs:
             if g._conn is not None:
                 await g.close()
+
+
+async def test_delete_ingestion_links(kg: GraphStore) -> None:
+    """Only edges from the given entities to dlt tables go."""
+    def edge(from_id: str, to_id: str, connector: str = "dlt") -> Edge:
+        return Edge(from_entity_id=from_id, to_entity_id=to_id,
+                    type=EdgeType.DEPENDS_ON, connector=connector)
+
+    kept = [
+        edge("source.b.raw.orders", "table.dlt.shop.orders"),
+        edge("table.dlt.shop.orders__items", "table.dlt.shop.orders"),
+        edge("view.public.v", "model.a.orders", "sql_views"),
+    ]
+    dropped = [
+        edge("source.a.raw.orders", "table.dlt.shop.orders"),
+        edge("view.public.v", "table.dlt.shop.orders", "sql_views"),
+    ]
+    # Only edges between known entities are listed.
+    for id_ in {i for e in kept + dropped for i in (e.from_entity_id, e.to_entity_id)}:
+        await kg.upsert_entity(
+            Entity(id=id_, name=id_, type=EntityType.TABLE, source_connector="test")
+        )
+    for e in kept + dropped:
+        await kg.upsert_edge(e)
+    await kg.delete_ingestion_links([])
+    assert len(await kg.get_all_lineage_edges()) == 5
+    # More IDs than one IN (...) batch holds.
+    await kg.delete_ingestion_links(
+        ["source.a.raw.orders", *(f"model.a.m{i}" for i in range(600)), "view.public.v"]
+    )
+    left = {(e.from_entity_id, e.to_entity_id) for e in await kg.get_all_lineage_edges()}
+    assert left == {(e.from_entity_id, e.to_entity_id) for e in kept}
